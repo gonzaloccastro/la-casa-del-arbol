@@ -121,3 +121,11 @@ PHP=/ruta/a/php bash plugins/casa-eventos/tests/run-static.sh
 ```
 
 Corre `php -l`, `node --check`, las pruebas unitarias (`tests/run.php`), los controles de arquitectura (`tests/check-architecture.php`) y la prueba del panel (`tests/event-panel.test.cjs`). La carpeta `tests/` no debe desplegarse; sus scripts salen si no se ejecutan por CLI.
+
+### Cargo de servicio de entradas (T10)
+
+El administrador configura el porcentaje global en **Eventos → Ajustes → Entradas → Cargo de servicio (%)**. El valor inicial es 15,00%; Programador no puede ver ni modificar ese ajuste. Una reserva pública congela el porcentaje y los precios base por tipo. El checkout muestra subtotal, cargo y total antes de enviar el pedido. El cargo se guarda como fee propio de WooCommerce, separado de las líneas de entradas.
+
+El cálculo de ARS usa centavos enteros: se suma primero el subtotal base de todos los tipos y cantidades, se calcula el cargo sobre ese subtotal y se redondea una sola vez al centavo más cercano, con empate hacia arriba. La asignación interna del subtotal base es 70% para artista, redondeada del mismo modo, y el resto para La Casa; el cargo completo pertenece a La Casa. Los pedidos guardan snapshots brutos de subtotal, porcentaje, cargo, total y ambas asignaciones, sin recalcular pedidos anteriores al cambiar el ajuste. Las entradas gratuitas tienen cargo cero.
+
+Los reembolsos T6 incluyen el cargo. Cada unidad recibe una porción determinística del fee según su precio base y el orden de emisión; los reembolsos parciales suman exactamente al cargo original cuando se devuelven todas las unidades. La evidencia financiera externa sigue siendo obligatoria y el gateway no está integrado aquí. Ventas públicas permanecen cerradas por defecto. El checkout de T10 exige ARS, dos decimales y la validación fiscal existente; tipos históricos en USD no se convierten. No se modifica la configuración impositiva del sitio.

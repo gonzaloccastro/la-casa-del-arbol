@@ -84,6 +84,11 @@ function paid_ticket_source( $order_id ) {
 		|| ! hash_equals( (string) $row->request_hash, (string) $order->get_meta( '_lcda_ticket_request_hash' ) ) ) {
 		return error( 'ticket_unverified', 'La reserva no tiene una transicion de pago verificada.' );
 	}
+	$snapshot = json_decode( (string) $row->snapshot, true );
+	if ( isset( $snapshot['_pricing'] ) && ! checkout_order_matches( $order, $row,
+		(string) $order->get_meta( '_lcda_ticket_buyer_hash' ), null ) ) {
+		return error( 'ticket_amount', 'El importe pagado requiere conciliacion.' );
+	}
 	$expected = json_decode( (string) $row->quantities, true );
 	$items = $order->get_items( 'line_item' );
 	if ( ! is_array( $expected ) || ! $expected || ! is_array( $items ) || count( $items ) !== count( $expected ) ) {

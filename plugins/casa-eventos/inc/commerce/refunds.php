@@ -110,26 +110,53 @@ function refund_selection( $source, $ticket_ids ) {
 		$by_item[ $item->get_id() ] = $item;
 	}
 	if ( count( $rows ) !== $expected ) { return error( 'refund_tickets', 'La emision no esta completa.' ); }
+	$fee_item = null;
+	$fee_total = 0;
+	$base_total = 0;
+	$basis_points = 0;
+	if ( '' !== (string) $order->get_meta( '_lcda_ticket_service_charge_percent' ) ) {
+		$basis_points = percent_basis_points( (string) $order->get_meta( '_lcda_ticket_service_charge_percent' ) );
+		$base_total = ars_minor( (string) $order->get_meta( '_lcda_ticket_base_subtotal' ) );
+		$fee_total = ars_minor( (string) $order->get_meta( '_lcda_ticket_service_charge_amount' ) );
+		$fees = $order->get_items( 'fee' );
+		if ( null === $basis_points || null === $base_total || null === $fee_total || 1 !== count( $fees ) ) {
+			return error( 'refund_fee', 'El cargo de servicio requiere conciliacion.' );
+		}
+		$fee_item = reset( $fees );
+		if ( 'ARS' !== $order->get_currency() || 'lcda-ticket-service-charge' !== (string) $fee_item->get_meta( '_lcda_component' )
+			|| ars_minor( (string) $fee_item->get_total() ) !== $fee_total
+			|| intdiv( $base_total * $basis_points + 5000, 10000 ) !== $fee_total ) {
+			return error( 'refund_fee', 'El cargo de servicio requiere conciliacion.' );
+		}
+	} elseif ( count( $order->get_items( 'fee' ) ) ) { return error( 'refund_fee', 'El cargo de servicio requiere conciliacion.' ); }
 	$selected = array();
 	$line_quantities = array();
 	$line_amounts = array();
+	$cumulative_base = 0;
+	$selected_fee = 0;
 	foreach ( $rows as $ticket ) {
 		$item = $by_item[ (int) $ticket->order_item_id ] ?? null;
 		if ( ! $item || (int) $item->get_variation_id() !== (int) $ticket->ticket_type_id
 			|| (int) $ticket->unit_number < 1 || (int) $ticket->unit_number > (int) $item->get_quantity() ) {
 			return error( 'refund_tickets', 'Las entradas no coinciden con el pedido.' );
 		}
-		if ( ! isset( $ids[ (int) $ticket->id ] ) ) { continue; }
-		if ( 'issued' !== $ticket->status ) { return error( 'refund_tickets', 'Una entrada ya fue invalidada.' ); }
 		$minor = (int) wc_add_number_precision( $item->get_total() );
 		$base = intdiv( $minor, (int) $item->get_quantity() );
 		$unit_minor = $base + ( (int) $ticket->unit_number <= $minor % (int) $item->get_quantity() ? 1 : 0 );
+		$unit_fee = service_fee_share( $cumulative_base, $unit_minor, $basis_points );
+		$cumulative_base += $unit_minor;
+		if ( ! isset( $ids[ (int) $ticket->id ] ) ) { continue; }
+		if ( 'issued' !== $ticket->status ) { return error( 'refund_tickets', 'Una entrada ya fue invalidada.' ); }
 		$line_amounts[ $item->get_id() ] = ( $line_amounts[ $item->get_id() ] ?? 0 ) + $unit_minor;
+		$selected_fee += $unit_fee;
 		$type_id = (int) $ticket->ticket_type_id;
 		$line_quantities[ $type_id ] = ( $line_quantities[ $type_id ] ?? 0 ) + 1;
 		$selected[] = (int) $ticket->id;
 	}
-	if ( count( $selected ) !== count( $ids ) ) { return error( 'refund_tickets', 'Una entrada no pertenece al pedido.' ); }
+	if ( count( $selected ) !== count( $ids ) || ( $fee_item && ( $cumulative_base !== $base_total
+		|| intdiv( $cumulative_base * $basis_points + 5000, 10000 ) !== $fee_total ) ) ) {
+		return error( 'refund_tickets', 'Una entrada o importe no coincide con el pedido.' );
+	}
 	$line_items = array();
 	foreach ( $items as $item ) {
 		$item_id = $item->get_id();
@@ -138,9 +165,12 @@ function refund_selection( $source, $ticket_ids ) {
 			'refund_total' => wc_format_decimal( wc_remove_number_precision( $line_amounts[ $item_id ] ), wc_get_price_decimals() ),
 			'refund_tax' => array() );
 	}
+	if ( $fee_item ) {
+		$line_items[ $fee_item->get_id() ] = array( 'qty' => 0, 'refund_total' => ars_amount( $selected_fee ), 'refund_tax' => array() );
+	}
 	ksort( $line_quantities, SORT_NUMERIC );
 	return array( 'ticket_ids' => $selected, 'line_quantities' => $line_quantities,
-		'line_items' => $line_items, 'amount' => wc_format_decimal( wc_remove_number_precision( array_sum( $line_amounts ) ), wc_get_price_decimals() ) );
+		'line_items' => $line_items, 'amount' => wc_format_decimal( wc_remove_number_precision( array_sum( $line_amounts ) + $selected_fee ), wc_get_price_decimals() ) );
 }
 
 function request_ticket_refund( $order_id, $ticket_ids, $request_key ) {
@@ -249,6 +279,29 @@ function refund_find_woo( $order, $request_hash ) {
 	return $found;
 }
 
+/** A recovered Woo refund must preserve the same base and fee components. */
+function refund_woo_matches_selection( $woo_refund, $selection ) {
+	$expected = $selection['line_items'];
+	$seen = array();
+	foreach ( $woo_refund->get_items( array( 'line_item', 'fee' ) ) as $item ) {
+		$source_id = (int) $item->get_meta( '_refunded_item_id' );
+		$refunded_total = (string) $item->get_total();
+		if ( ! isset( $expected[ $source_id ] ) || isset( $seen[ $source_id ] )
+			|| ( '0' !== $refunded_total && '0.00' !== $refunded_total && '-' !== substr( $refunded_total, 0, 1 ) )
+			|| ars_minor( ltrim( $refunded_total, '-' ) ) !== ars_minor( (string) $expected[ $source_id ]['refund_total'] ) ) {
+			return false;
+		}
+		if ( $item->is_type( 'line_item' ) && abs( (int) $item->get_quantity() ) !== (int) $expected[ $source_id ]['qty'] ) { return false; }
+		$seen[ $source_id ] = true;
+	}
+	foreach ( $expected as $source_id => $line ) {
+		if ( ars_minor( (string) $line['refund_total'] ) > 0 || (int) $line['qty'] > 0 ) {
+			if ( ! isset( $seen[ $source_id ] ) ) { return false; }
+		}
+	}
+	return true;
+}
+
 function confirm_ticket_refund( $order_id, $request_key, $evidence ) {
 	global $wpdb;
 	$order_id = integer_value( $order_id, 1 );
@@ -305,7 +358,8 @@ function confirm_ticket_refund( $order_id, $request_key, $evidence ) {
 			}
 		}
 		if ( (int) $woo_refund->get_parent_id() !== $order_id
-			|| wc_format_decimal( $woo_refund->get_amount(), wc_get_price_decimals() ) !== (string) $request->amount ) {
+			|| wc_format_decimal( $woo_refund->get_amount(), wc_get_price_decimals() ) !== (string) $request->amount
+			|| ! refund_woo_matches_selection( $woo_refund, $selection ) ) {
 			return error( 'refund_woo', 'El reembolso Woo no coincide; el cupo sigue ocupado.' );
 		}
 		// Ticket invalidation, refund state and T2 occupancy projection commit together.

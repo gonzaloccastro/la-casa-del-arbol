@@ -8,6 +8,7 @@
 namespace CasaEventos\Admin;
 
 use CasaEventos\Core;
+use CasaEventos\Commerce;
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
@@ -60,6 +61,12 @@ function settings_fields_init() {
 			)
 		);
 	}
+	add_settings_section( 'casa_eventos_ticket_fees', __( 'Entradas', 'casa-eventos' ), '__return_null', SETTINGS_PAGE );
+	add_settings_field( 'lcda_ticket_service_charge_percent', __( 'Cargo de servicio (%)', 'casa-eventos' ),
+		static function () {
+			printf( '<input type="number" min="0" max="100" step="0.01" name="%1$s" value="%2$s">',
+				esc_attr( Commerce\SERVICE_CHARGE_OPTION ), esc_attr( Commerce\service_charge_percent() ) );
+		}, SETTINGS_PAGE, 'casa_eventos_ticket_fees' );
 }
 add_action( 'admin_init', __NAMESPACE__ . '\\settings_fields_init' );
 

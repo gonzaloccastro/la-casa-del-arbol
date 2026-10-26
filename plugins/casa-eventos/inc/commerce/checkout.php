@@ -55,14 +55,17 @@ function start_guest_checkout( $event_id, $lines, $request_key, $secret, $now = 
 	$session_hash = checkout_session_hash( $secret );
 	if ( ! $session_hash ) { return error( 'owner', 'La sesion de compra no es valida.' ); }
 	if ( function_exists( 'wc_tax_enabled' ) && wc_tax_enabled() ) { return error( 'tax_policy', 'La configuracion fiscal requiere validacion antes de vender entradas.' ); }
+	if ( ! function_exists( 'wc_get_price_decimals' ) || (int) wc_get_price_decimals() !== 2 ) {
+		return error( 'pricing', 'Las entradas en ARS requieren dos decimales monetarios.' );
+	}
 	$result = reserve( $event_id, $lines, $request_key, $now, $session_hash );
 	if ( is_wp_error( $result ) ) { return $result; }
 	if ( 'checkout_active' !== $result['status'] ) { return error( 'expired', 'Esta reserva no admite checkout nuevo.' ); }
 	return $result;
 }
 
-function checkout_order_matches( $order, $row, $buyer_hash ) {
-	if ( ! $order || 'lcda-ticket' !== $order->get_created_via() || 'pending' !== $order->get_status()
+function checkout_order_matches( $order, $row, $buyer_hash, $required_status = 'pending' ) {
+	if ( ! $order || 'lcda-ticket' !== $order->get_created_via() || ( null !== $required_status && $required_status !== $order->get_status() )
 		|| (int) $order->get_meta( '_lcda_ticket_event_id' ) !== (int) $row->event_id
 		|| (int) $order->get_meta( '_lcda_ticket_reservation_id' ) !== (int) $row->id
 		|| ! hash_equals( (string) $row->request_hash, (string) $order->get_meta( '_lcda_ticket_request_hash' ) )
@@ -88,7 +91,24 @@ function checkout_order_matches( $order, $row, $buyer_hash ) {
 		$total += (float) $item->get_total();
 		$seen[ $type_id ] = true;
 	}
-	return wc_format_decimal( $total, wc_get_price_decimals() ) === wc_format_decimal( $order->get_total(), wc_get_price_decimals() );
+	if ( isset( $snapshot['_pricing'] ) ) {
+		$pricing = pricing_from_snapshot( $snapshot, $expected );
+		$fees = $order->get_items( 'fee' );
+		if ( is_wp_error( $pricing ) || 1 !== count( $fees ) || 'ARS' !== $order->get_currency()
+			|| ars_minor( wc_format_decimal( $total, 2 ) ) !== $pricing['base']
+			|| ars_minor( (string) $order->get_meta( '_lcda_ticket_base_subtotal' ) ) !== $pricing['base']
+			|| (string) $order->get_meta( '_lcda_ticket_service_charge_percent' ) !== $pricing['percent']
+			|| ars_minor( (string) $order->get_meta( '_lcda_ticket_service_charge_amount' ) ) !== $pricing['fee']
+			|| ars_minor( (string) $order->get_meta( '_lcda_ticket_buyer_total' ) ) !== $pricing['total']
+			|| ars_minor( (string) $order->get_meta( '_lcda_ticket_artist_allocation' ) ) !== $pricing['artist']
+			|| ars_minor( (string) $order->get_meta( '_lcda_ticket_venue_allocation' ) ) !== $pricing['venue'] ) { return false; }
+		$fee = reset( $fees );
+		return 'lcda-ticket-service-charge' === (string) $fee->get_meta( '_lcda_component' )
+			&& ars_minor( (string) $fee->get_total() ) === $pricing['fee']
+			&& ars_minor( (string) $order->get_total() ) === $pricing['total'];
+	}
+	return 0 === count( $order->get_items( 'fee' ) )
+		&& wc_format_decimal( $total, wc_get_price_decimals() ) === wc_format_decimal( $order->get_total(), wc_get_price_decimals() );
 }
 
 /** Preserve the T2 price and event snapshot in one HPOS-compatible Woo order. */
@@ -138,6 +158,25 @@ function checkout_create_order( $row, $buyer, $order_key ) {
 		$order->add_item( $item );
 	}
 	$order->set_currency( $currency );
+	if ( isset( $snapshot['_pricing'] ) ) {
+		$pricing = pricing_from_snapshot( $snapshot, $lines );
+		if ( is_wp_error( $pricing ) || 'ARS' !== $currency || (int) wc_get_price_decimals() !== 2 ) {
+			return error( 'pricing', 'El precio reservado requiere conciliacion.' );
+		}
+		$fee = new \WC_Order_Item_Fee();
+		$fee->set_name( 'Cargo de servicio' );
+		$fee->set_tax_status( 'none' );
+		$fee->set_amount( ars_amount( $pricing['fee'] ) );
+		$fee->set_total( ars_amount( $pricing['fee'] ) );
+		$fee->add_meta_data( '_lcda_component', 'lcda-ticket-service-charge', true );
+		$order->add_item( $fee );
+		$order->update_meta_data( '_lcda_ticket_base_subtotal', ars_amount( $pricing['base'] ) );
+		$order->update_meta_data( '_lcda_ticket_service_charge_percent', $pricing['percent'] );
+		$order->update_meta_data( '_lcda_ticket_service_charge_amount', ars_amount( $pricing['fee'] ) );
+		$order->update_meta_data( '_lcda_ticket_buyer_total', ars_amount( $pricing['total'] ) );
+		$order->update_meta_data( '_lcda_ticket_artist_allocation', ars_amount( $pricing['artist'] ) );
+		$order->update_meta_data( '_lcda_ticket_venue_allocation', ars_amount( $pricing['venue'] ) );
+	}
 	$order->update_meta_data( '_lcda_ticket_event_id', (int) $row->event_id );
 	$order->update_meta_data( '_lcda_ticket_reservation_id', (int) $row->id );
 	$order->update_meta_data( '_lcda_ticket_request_hash', (string) $row->request_hash );
@@ -233,7 +272,8 @@ function prepare_gateway_handoff( $event_id, $reservation_id, $request_key, $sec
 		$order = wc_get_order( (int) $row->order_id );
 		if ( ! $order || 'pending' !== $order->get_status() || 'lcda-ticket' !== $order->get_created_via()
 			|| (int) $order->get_meta( '_lcda_ticket_reservation_id' ) !== $reservation_id
-			|| ! hash_equals( (string) $row->request_hash, (string) $order->get_meta( '_lcda_ticket_request_hash' ) ) ) {
+			|| ! hash_equals( (string) $row->request_hash, (string) $order->get_meta( '_lcda_ticket_request_hash' ) )
+			|| ! checkout_order_matches( $order, $row, (string) $order->get_meta( '_lcda_ticket_buyer_hash' ) ) ) {
 			return error( 'unknown', 'El pedido requiere conciliacion antes del pago.' );
 		}
 		return retain_unknown_payment( $event_id, $reservation_id, $request_key, $attempt_key, $now );
@@ -279,7 +319,7 @@ function checkout_selector_data( $event_id, $now = null ) {
 	global $wpdb;
 	if ( ! checkout_sales_enabled( $event_id ) || ! available()
 		|| (int) get_option( RESERVATION_SCHEMA_OPTION, 0 ) !== RESERVATION_SCHEMA
-		|| ( function_exists( 'wc_tax_enabled' ) && wc_tax_enabled() ) ) {
+		|| ( function_exists( 'wc_tax_enabled' ) && wc_tax_enabled() ) || (int) wc_get_price_decimals() !== 2 ) {
 		return error( 'closed', 'La venta de entradas no está disponible.' );
 	}
 	$now = null === $now ? time() : integer_value( $now, 0 );
@@ -315,6 +355,7 @@ function checkout_selector_data( $event_id, $now = null ) {
 				|| '1' !== (string) $type->get_meta( '_lcda_ticket_request_complete' ) ) { continue; }
 			$price = (string) $type->get_regular_price( 'edit' );
 			$currency = (string) $type->get_meta( '_lcda_ticket_currency' );
+			if ( 'ARS' !== $currency ) { continue; }
 			if ( ! is_numeric( $price ) || (float) $price < 0 || ! preg_match( '/^[A-Z]{3}$/D', $currency ) ) {
 				return error( 'unknown', 'No se puede verificar el precio.' );
 			}
@@ -394,7 +435,7 @@ function checkout_selector_shortcode( $attributes ) {
 			<?php endforeach; ?>
 		</div>
 		<div class="casa-ticket-selector__summary">
-			<span>Total de entradas</span>
+			<span>Subtotal de entradas</span>
 			<output data-casa-ticket-total aria-live="polite">Elegí una cantidad para ver el total.</output>
 		</div>
 		<p class="casa-ticket-selector__feedback" data-casa-ticket-feedback aria-live="polite"></p>
@@ -417,12 +458,23 @@ function checkout_document_end() {
 	?></main></body></html><?php
 }
 function checkout_guest_form( $event_id, $reservation, $request_key, $secret ) {
+	$row = reservation_owner_row( $event_id, $reservation['id'], $request_key );
+	if ( is_wp_error( $row ) || ! $row || ! hash_equals( (string) $row->session_hash, checkout_session_hash( $secret ) ) ) {
+		wp_die( 'No se puede verificar la reserva.', '', array( 'response' => 403 ) );
+	}
+	$pricing = pricing_from_snapshot( json_decode( (string) $row->snapshot, true ), json_decode( (string) $row->quantities, true ) );
+	if ( is_wp_error( $pricing ) ) { wp_die( esc_html( $pricing->get_error_message() ), '', array( 'response' => 400 ) ); }
 	$nonce = checkout_csrf( 'submit:' . $reservation['id'], $event_id, $request_key, $secret );
 	checkout_document_start( 'Datos de compra' );
 	?>
 	<a class="casa-checkout-page__back" href="<?php echo esc_url( get_permalink( $event_id ) ); ?>">← Volver al evento</a>
 	<h1>Datos de compra</h1>
 	<p class="casa-checkout-page__notice">Tu reserva vence el <?php echo esc_html( wp_date( 'd/m/Y \a \l\a\s H:i', $reservation['expires_at'], wp_timezone() ) ); ?>.</p>
+	<div class="casa-checkout-page__pricing">
+		<p><span>Subtotal de entradas</span><span><?php echo esc_html( 'ARS ' . ars_amount( $pricing['base'] ) ); ?></span></p>
+		<p><span>Cargo de servicio (<?php echo esc_html( $pricing['percent'] ); ?>%)</span><span><?php echo esc_html( 'ARS ' . ars_amount( $pricing['fee'] ) ); ?></span></p>
+		<p><strong>Total a pagar</strong><strong><?php echo esc_html( 'ARS ' . ars_amount( $pricing['total'] ) ); ?></strong></p>
+	</div>
 	<form class="casa-checkout-form" method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 		<input type="hidden" name="action" value="lcda_ticket_submit">
 		<input type="hidden" name="event_id" value="<?php echo esc_attr( $event_id ); ?>">

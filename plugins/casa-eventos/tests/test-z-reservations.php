@@ -202,3 +202,101 @@ t2_error( 'currency', Commerce\reserve( $id, array( $a => 1, $b => 1 ), t2_key()
 t_eq( 1, count( $GLOBALS['wpdb']->rows ), 'mixed currency leaves ledger unchanged' );
 remove_filter( 'casa_eventos/ticket_sales_available', '__return_true' );
 remove_filter( 'casa_eventos/t3_checkout_enabled', '__return_true' );
+
+t_group( 'T10/reservation price and setting snapshot' );
+$id = t2_fixture();
+$type = tt_save( $id, 0, tt_fields( array( 'price' => '10000,00', 'capacity' => '4', 'active' => '1' ) ) );
+$GLOBALS['t_options'][ Commerce\SERVICE_CHARGE_OPTION ] = '15.00';
+$key = t2_key();
+$session = str_repeat( 'a', 64 );
+$held = Commerce\reserve( $id, array( $type['type_id'] => 2 ), $key, $now, $session );
+t_ok( ! is_wp_error( $held ), 'guest holds two tickets without an order or payment' );
+$snapshot = json_decode( $GLOBALS['wpdb']->rows[0]->snapshot, true );
+t_eq( '15.00', $snapshot['_pricing']['service_charge_percent'], 'server setting is frozen in reservation' );
+t_eq( '10000.00', $snapshot[ $type['type_id'] ]['price'], 'per-ticket base price stays in snapshot' );
+$GLOBALS['t_options'][ Commerce\SERVICE_CHARGE_OPTION ] = '20.00';
+t_eq( true, Commerce\reserve( $id, array( $type['type_id'] => 2 ), $key, $now + 1, $session )['replayed'], 'retry reuses original reservation' );
+t_eq( '15.00', json_decode( $GLOBALS['wpdb']->rows[0]->snapshot, true )['_pricing']['service_charge_percent'], 'setting change cannot reprice the hold' );
+t_eq( false, Commerce\checkout_sales_enabled( $id ), 'public sales remain closed by default' );
+
+/** Small Woo order doubles verify the reserved amount is required before handoff. */
+if ( ! function_exists( 'wc_format_decimal' ) ) {
+	function wc_format_decimal( $value, $decimals = 2 ) { return number_format( (float) $value, $decimals, '.', '' ); }
+}
+if ( ! function_exists( 'wc_get_price_excluding_tax' ) ) {
+	function wc_get_price_excluding_tax( $type, $args ) { return wc_format_decimal( (float) $args['price'] * $args['qty'] ); }
+}
+$row = $GLOBALS['wpdb']->rows[0];
+$line = new class( $type['type_id'], $snapshot[ $type['type_id'] ] ) {
+	private $id; private $snapshot;
+	public function __construct( $id, $snapshot ) { $this->id = $id; $this->snapshot = $snapshot; }
+	public function get_variation_id() { return $this->id; }
+	public function get_quantity() { return 2; }
+	public function get_meta( $key ) { return '_lcda_ticket_unit_price' === $key ? $this->snapshot['price'] : ''; }
+	public function get_name() { return $this->snapshot['name']; }
+	public function get_total() { return '20000.00'; }
+	public function get_subtotal() { return '20000.00'; }
+};
+$fee = new class {
+	public function get_meta( $key ) { return '_lcda_component' === $key ? 'lcda-ticket-service-charge' : ''; }
+	public function get_total() { return '3000.00'; }
+};
+$order = new class( $row, $line, $fee ) {
+	private $row; private $line; private $fee;
+	public $total = '23000.00';
+	public function __construct( $row, $line, $fee ) { $this->row = $row; $this->line = $line; $this->fee = $fee; }
+	public function get_created_via() { return 'lcda-ticket'; }
+	public function get_status() { return 'pending'; }
+	public function get_currency() { return 'ARS'; }
+	public function get_total() { return $this->total; }
+	public function get_items( $kind ) { return 'fee' === $kind ? array( $this->fee ) : array( $this->line ); }
+	public function get_meta( $key ) {
+		$values = array( '_lcda_ticket_event_id' => $this->row->event_id, '_lcda_ticket_reservation_id' => $this->row->id,
+			'_lcda_ticket_request_hash' => $this->row->request_hash, '_lcda_ticket_session_hash' => $this->row->session_hash,
+			'_lcda_ticket_buyer_hash' => str_repeat( 'b', 64 ), '_lcda_ticket_base_subtotal' => '20000.00',
+			'_lcda_ticket_service_charge_percent' => '15.00', '_lcda_ticket_service_charge_amount' => '3000.00',
+			'_lcda_ticket_buyer_total' => '23000.00', '_lcda_ticket_artist_allocation' => '14000.00',
+			'_lcda_ticket_venue_allocation' => '6000.00' );
+		return $values[ $key ] ?? '';
+	}
+};
+t_eq( true, Commerce\checkout_order_matches( $order, $row, str_repeat( 'b', 64 ) ), 'Woo line, fee, total and snapshots reconcile' );
+$order->total = '20000.00';
+t_eq( false, Commerce\checkout_order_matches( $order, $row, str_repeat( 'b', 64 ) ), 'missing fee in buyer total blocks handoff' );
+
+$refund_item = static function ( $source_id, $total, $quantity, $kind ) {
+	return new class( $source_id, $total, $quantity, $kind ) {
+		private $source_id; private $total; private $quantity; private $kind;
+		public function __construct( $source_id, $total, $quantity, $kind ) {
+			$this->source_id = $source_id; $this->total = $total; $this->quantity = $quantity; $this->kind = $kind;
+		}
+		public function get_meta( $key ) { return '_refunded_item_id' === $key ? $this->source_id : ''; }
+		public function get_total() { return $this->total; }
+		public function get_quantity() { return $this->quantity; }
+		public function is_type( $kind ) { return $kind === $this->kind; }
+	};
+};
+$refund = static function ( $items ) {
+	return new class( $items ) {
+		private $items;
+		public function __construct( $items ) { $this->items = $items; }
+		public function get_items( $types ) { return $this->items; }
+	};
+};
+$partial_selection = array( 'line_items' => array( 11 => array( 'qty' => 1, 'refund_total' => '100.00' ),
+	22 => array( 'qty' => 0, 'refund_total' => '15.00' ) ) );
+$partial_items = array( $refund_item( 11, '-100.00', -1, 'line_item' ), $refund_item( 22, '-15.00', 0, 'fee' ) );
+t_eq( true, Commerce\refund_woo_matches_selection( $refund( $partial_items ), $partial_selection ), 'partial Woo refund includes proportional fee' );
+t_eq( false, Commerce\refund_woo_matches_selection( $refund( array( $partial_items[0] ) ), $partial_selection ), 'partial refund without fee fails reconciliation' );
+$full_selection = array( 'line_items' => array( 11 => array( 'qty' => 2, 'refund_total' => '200.00' ),
+	22 => array( 'qty' => 0, 'refund_total' => '30.00' ) ) );
+t_eq( true, Commerce\refund_woo_matches_selection( $refund( array( $refund_item( 11, '-200.00', -2, 'line_item' ),
+	$refund_item( 22, '-30.00', 0, 'fee' ) ) ), $full_selection ), 'full Woo refund includes entire service charge' );
+
+if ( ! function_exists( 'wc_get_order' ) ) {
+	function wc_get_order( $id ) { return $GLOBALS['t10_order'] ?? null; }
+}
+$GLOBALS['t10_order'] = $order;
+$GLOBALS['t_options'][ Commerce\TICKET_SCHEMA_OPTION ] = Commerce\TICKET_SCHEMA;
+t2_error( 'ticket_unpaid', Commerce\paid_ticket_source( 123 ), 'pending order cannot issue tickets' );
+unset( $GLOBALS['t10_order'] );

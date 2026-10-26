@@ -37,7 +37,6 @@ function normalize_fields( array $input, array $old, $timezone, $decimals ) {
 	if ( null === $out['capacity'] || null === $out['maximum'] ) { return error( 'quantity', 'El cupo debe ser entero no negativo y el máximo entre 1 y 10.' ); }
 	if ( ! in_array( $out['active'], array( true, false, '0', '1' ), true ) ) { return error( 'active', 'El estado del tipo no es válido.' ); }
 	$out['active'] = true === $out['active'] || '1' === $out['active'];
-	if ( $out['active'] && ! preg_match( '/[1-9]/', $out['price'] ) ) { return error( 'free', 'La activación de tipos gratuitos requiere definir la política comercial.' ); }
 	if ( ! is_string( $out['cutoff'] ) ) { return error( 'cutoff', 'El corte no es válido.' ); }
 	$out['cutoff'] = str_replace( 'T', ' ', $out['cutoff'] );
 	if ( 16 === strlen( $out['cutoff'] ) ) { $out['cutoff'] .= ':00'; }

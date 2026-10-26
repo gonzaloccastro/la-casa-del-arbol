@@ -120,8 +120,9 @@ foreach ( array( array( 'name' => '' ), array( 'name' => '<b>Bad</b>' ), array( 
 	t_ok( is_wp_error( tt_save( $id, 0, tt_fields( $bad ) ) ), 'invalid input rejected: ' . json_encode( $bad ) );
 }
 t_eq( 0, $GLOBALS['tt_saves'], 'validation failures never start CRUD' );
-tt_error( 'casa_tickets_free', tt_save( $id, 0, tt_fields( array( 'price' => '0', 'active' => '1' ) ) ), 'free active policy refused' );
-$zero = tt_save( $id, 0, tt_fields( array( 'price' => '0' ) ) );
+$free = tt_save( $id, 0, tt_fields( array( 'price' => '0', 'active' => '1' ) ) );
+t_ok( ! is_wp_error( $free ), 'free active ticket type allowed with zero service charge policy' );
+$zero = tt_save( $id, 0, tt_fields( array( 'name' => 'Otra gratuita', 'price' => '0' ) ) );
 t_ok( ! is_wp_error( $zero ), 'zero inactive price representable' );
 
 t_group( 'T1/relationships and retry' );

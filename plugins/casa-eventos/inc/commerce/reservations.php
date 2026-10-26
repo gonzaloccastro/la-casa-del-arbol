@@ -244,6 +244,10 @@ function reserve( $event_id, $lines, $request_key, $now = null, $session_hash = 
 				return error( 'currency', 'Elegí entradas de una sola moneda por compra.' );
 			}
 			$currency = $type_currency;
+			if ( $session_hash && 'ARS' !== $currency ) { return error( 'currency', 'Las compras nuevas requieren precios en ARS; revisa el tipo historico.' ); }
+			if ( $session_hash && null === ars_minor( (string) $type->get_regular_price( 'edit' ) ) ) {
+				return error( 'pricing', 'El precio ARS requiere dos decimales como maximo.' );
+			}
 			$snapshot[ $type_id ] = array( 'quantity' => $quantity, 'uuid' => (string) $type->get_meta( '_lcda_ticket_uuid' ),
 				'name' => (string) $type->get_meta( '_lcda_ticket_name' ),
 				'price' => (string) $type->get_regular_price( 'edit' ), 'currency' => $type_currency );
@@ -251,8 +255,8 @@ function reserve( $event_id, $lines, $request_key, $now = null, $session_hash = 
 		$snapshot['_event'] = array( 'uuid' => $event->uuid(), 'title' => $event->title(), 'start_local' => $event->start_local(),
 			'start_gmt' => $event->start_gmt(), 'timezone' => $event->timezone(),
 			'venue' => $event->venue_name(), 'venue_address' => $event->venue_address() );
-		// The current WP/Woo pricing context may not yet have an approved tax policy.
-		// Snapshots remain internal and cannot be offered as a final buyer total.
+		if ( $session_hash ) { $snapshot['_pricing'] = array( 'service_charge_percent' => service_charge_percent() ); }
+		// The public checkout gates tax-enabled configurations; the ARS quote is frozen here.
 		$inserted = $wpdb->query( $wpdb->prepare(
 			'INSERT INTO ' . reservation_table() . ' (event_id,request_hash,session_hash,payload_hash,quantities,snapshot,status,created_at,expires_at,attempt_hash) '
 			. 'SELECT %d,%s,%s,%s,%s,%s,%s,%d,%d,%s WHERE IS_USED_LOCK(%s) = CONNECTION_ID()',
@@ -414,6 +418,13 @@ function record_payment_outcome( $event_id, $reservation_id, $request_key, $atte
 		$attempt_hash = hash( 'sha256', $attempt_key );
 		$evidence_hash = hash( 'sha256', $evidence_key );
 		if ( ! hash_equals( (string) $row->attempt_hash, $attempt_hash ) ) { return error( 'conflict', 'El intento no corresponde a la reserva.' ); }
+		$snapshot = json_decode( (string) $row->snapshot, true );
+		if ( 'paid' === $outcome && isset( $snapshot['_pricing'] ) ) {
+			$order = $row->order_id ? wc_get_order( (int) $row->order_id ) : null;
+			if ( ! checkout_order_matches( $order, $row, $order ? (string) $order->get_meta( '_lcda_ticket_buyer_hash' ) : '', null ) ) {
+				return error( 'payment_amount', 'El total del pedido requiere conciliacion antes de confirmar el pago.' );
+			}
+		}
 		if ( 'paid' === $outcome && 'paid' === $row->status && hash_equals( (string) $row->payment_hash, $evidence_hash ) ) {
 			do_action( 'casa_eventos/reservation_paid', $event_id, $reservation_id, (int) $row->order_id, (string) $row->payment_hash );
 			return reservation_result( $row, $now, true );
