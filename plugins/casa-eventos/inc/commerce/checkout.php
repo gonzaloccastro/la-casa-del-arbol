@@ -256,8 +256,13 @@ function submit_guest_checkout( $event_id, $reservation_id, $request_key, $secre
 	finally { if ( ! $owned_before ) { release( $event_id ); } }
 }
 
-/** T4 handoff: persist a sent/uncertain attempt before any external call. */
+/** T4 handoff: the attempt store owns uniqueness, frozen amount and dispatch fencing. */
 function prepare_gateway_handoff( $event_id, $reservation_id, $request_key, $secret, $attempt_key, $now = null ) {
+	return prepare_payment_attempt( $event_id, $reservation_id, $request_key, $secret, $attempt_key, $now );
+}
+
+/** Reserve capacity for an already-persisted attempt; never call this as a gateway entry point. */
+function retain_gateway_handoff_reservation( $event_id, $reservation_id, $request_key, $secret, $attempt_key, $now = null ) {
 	$session_hash = checkout_session_hash( $secret );
 	$event_id = integer_value( $event_id, 1 );
 	$reservation_id = integer_value( $reservation_id, 1 );
