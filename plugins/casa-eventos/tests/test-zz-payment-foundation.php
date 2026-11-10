@@ -44,6 +44,22 @@ class T4_Attempt_Db extends T2_Db {
 			}
 			return 0;
 		}
+		if ( str_starts_with( $sql, 'UPDATE ' ) && str_contains( $sql, 'lcda_payment_attempts' )
+			&& preg_match( "/SET status = 'manual_resolution'.*WHERE id = ([0-9]+) AND status (?:= 'declined'|IN)/", $sql, $match ) ) {
+			foreach ( $this->attempts as $row ) {
+				if ( (int) $row->id === (int) $match[1] && 'declined' === $row->status ) { $row->status = 'manual_resolution'; return 1; }
+			}
+			return 0;
+		}
+		if ( str_starts_with( $sql, 'UPDATE ' ) && str_contains( $sql, 'lcda_payment_attempts' )
+			&& preg_match( "/SET status = 'declined', active_slot = NULL.*WHERE id = ([0-9]+) AND status IN/", $sql, $match ) ) {
+			foreach ( $this->attempts as $row ) {
+				if ( (int) $row->id === (int) $match[1] && 'reconciliation_required' === $row->status ) {
+					$row->status = 'declined'; $row->active_slot = null; return 1;
+				}
+			}
+			return 0;
+		}
 		return parent::query( $sql );
 	}
 }

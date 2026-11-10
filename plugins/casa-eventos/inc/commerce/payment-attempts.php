@@ -81,7 +81,7 @@ function payment_attempt_recovery_action( $attempt_status, $reservation_status )
 
 /** Only identifiers and fixed codes may reach the Woo log. No payloads or exception text. */
 function payment_attempt_audit( $action, $attempt_id, $event_id, $order_id ) {
-	if ( ! in_array( $action, array( 'created', 'replayed', 'requires_reconciliation', 'blocked' ), true )
+	if ( ! in_array( $action, array( 'created', 'replayed', 'requires_reconciliation', 'blocked', 'invalid_evidence', 'late_approval', 'conflicting_result' ), true )
 		|| ! function_exists( 'wc_get_logger' ) ) { return; }
 	wc_get_logger()->info( $action, array( 'source' => 'casa-eventos-payment', 'attempt_id' => (int) $attempt_id,
 		'event_id' => (int) $event_id, 'order_id' => (int) $order_id ) );

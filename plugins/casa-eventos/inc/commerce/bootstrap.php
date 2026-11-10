@@ -11,6 +11,7 @@ require_once __DIR__ . '/pricing.php';
 require_once __DIR__ . '/reservations.php';
 require_once __DIR__ . '/checkout.php';
 require_once __DIR__ . '/payment-attempts.php';
+require_once __DIR__ . '/payment-reconciliation.php';
 require_once __DIR__ . '/tickets.php';
 require_once __DIR__ . '/reminders.php';
 require_once __DIR__ . '/refunds.php';

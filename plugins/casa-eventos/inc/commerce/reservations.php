@@ -400,9 +400,18 @@ function bind_reservation_order( $event_id, $reservation_id, $request_key, $orde
 
 /** Internal adapter entry point. Evidence must already be authenticated externally. */
 function record_payment_outcome( $event_id, $reservation_id, $request_key, $attempt_key, $outcome, $evidence_key, $now = null ) {
+	if ( ! is_string( $request_key ) || ! preg_match( '/^[a-f0-9]{8}-[a-f0-9-]{27,40}$/D', $request_key ) ) {
+		return error( 'request', 'La clave de reserva no es valida.' );
+	}
+	return record_payment_outcome_for_hash( $event_id, $reservation_id, hash( 'sha256', $request_key ), $attempt_key, $outcome, $evidence_key, $now );
+}
+
+/** The reconciler uses the already bound ledger hash; it never needs a browser secret. */
+function record_payment_outcome_for_hash( $event_id, $reservation_id, $request_hash, $attempt_key, $outcome, $evidence_key, $now = null ) {
 	$event_id = integer_value( $event_id, 1 );
 	$reservation_id = integer_value( $reservation_id, 1 );
 	if ( null === $event_id || null === $reservation_id || ! in_array( $outcome, array( 'paid', 'failed' ), true )
+		|| ! is_string( $request_hash ) || ! preg_match( '/^[a-f0-9]{64}$/D', $request_hash )
 		|| ! is_string( $attempt_key ) || ! preg_match( '/^[a-f0-9]{8}-[a-f0-9-]{27,40}$/D', $attempt_key )
 		|| ! is_string( $evidence_key ) || '' === $evidence_key || strlen( $evidence_key ) > 200 ) {
 		return error( 'request', 'El resultado de pago es invalido.' );
@@ -413,8 +422,9 @@ function record_payment_outcome( $event_id, $reservation_id, $request_key, $atte
 	$lock = acquire( $event_id );
 	if ( is_wp_error( $lock ) ) { return $lock; }
 	try {
-		$row = reservation_owner_row( $event_id, $reservation_id, $request_key );
+		$row = reservation_by_id( $event_id, $reservation_id );
 		if ( is_wp_error( $row ) ) { return $row; }
+		if ( ! $row || ! hash_equals( (string) $row->request_hash, $request_hash ) ) { return error( 'owner', 'La reserva no corresponde a la solicitud.' ); }
 		$attempt_hash = hash( 'sha256', $attempt_key );
 		$evidence_hash = hash( 'sha256', $evidence_key );
 		if ( ! hash_equals( (string) $row->attempt_hash, $attempt_hash ) ) { return error( 'conflict', 'El intento no corresponde a la reserva.' ); }
