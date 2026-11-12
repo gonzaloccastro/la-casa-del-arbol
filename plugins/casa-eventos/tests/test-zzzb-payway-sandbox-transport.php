@@ -34,6 +34,26 @@ $replies = array( t4_payway_reply( 200, array() ) );
 t_ok( ! $transport->healthcheck(), 'empty healthcheck response is unresolved' );
 t_eq( 'invalid_response', $transport->last_error_code(), 'empty healthcheck is classified' );
 
+$requests = array();
+$healthcheck_only = new Commerce\Payway_Sandbox_Transport( null, null, str_repeat( 'x', 32 ), $http );
+$replies = array( t4_payway_reply( 200, array( 'name' => 'Payway', 'version' => '2', 'build_time' => 'sandbox' ) ) );
+t_eq( true, $healthcheck_only->healthcheck(), 'private key alone permits healthcheck' );
+t_eq( 1, count( $requests ), 'key-only healthcheck makes one request' );
+t_eq( 'https://developers.decidir.com/api/v2/healthcheck', $requests[0][0], 'key-only request uses fixed sandbox route' );
+t_eq( str_repeat( 'x', 32 ), $requests[0][1]['headers']['apikey'], 'key-only request authenticates with private key' );
+$requests = array();
+t_eq( null, $healthcheck_only->lookup( $reference ), 'key-only instance refuses reconciliation' );
+t_eq( 'invalid_configuration', $healthcheck_only->last_error_code(), 'missing payment identity is classified' );
+t_eq( null, $healthcheck_only->lookup_by_transaction_id( 971344, array() ), 'key-only instance refuses direct payment lookup' );
+t_eq( 'invalid_configuration', $healthcheck_only->last_error_code(), 'direct lookup requires payment identity' );
+t_eq( 0, count( $requests ), 'missing payment identity sends no payment requests' );
+foreach ( array( array( 'merchant-1', null ), array( null, '00020220' ) ) as $partial_identity ) {
+	$rejected = false;
+	try { new Commerce\Payway_Sandbox_Transport( $partial_identity[0], $partial_identity[1], str_repeat( 'x', 32 ), $http ); }
+	catch ( InvalidArgumentException $exception ) { $rejected = true; }
+	t_ok( $rejected, 'partial payment identity is rejected' );
+}
+
 $attempt = array( 'event_id' => 1, 'reservation_id' => 2, 'order_id' => 3,
 	'attempt_key' => '11111111-1111-1111-1111-111111111111', 'merchant_reference' => $reference,
 	'amount_minor' => 2000, 'currency' => 'ARS' );

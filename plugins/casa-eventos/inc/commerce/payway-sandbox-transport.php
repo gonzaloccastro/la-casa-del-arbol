@@ -15,8 +15,9 @@ final class Payway_Sandbox_Transport implements Payway_Query_Transport {
 
 	/** $http_get is injectable for offline tests; production defaults to WordPress HTTP. */
 	public function __construct( $merchant_id, $site_id, $private_key, $http_get = null ) {
-		if ( ! is_string( $merchant_id ) || ! preg_match( '/^[A-Za-z0-9_-]{1,64}$/D', $merchant_id )
-			|| ! is_string( $site_id ) || ! preg_match( '/^[0-9]{8}$/D', $site_id )
+		$healthcheck_only = null === $merchant_id && null === $site_id;
+		if ( ( ! $healthcheck_only && ( ! is_string( $merchant_id ) || ! preg_match( '/^[A-Za-z0-9_-]{1,64}$/D', $merchant_id )
+			|| ! is_string( $site_id ) || ! preg_match( '/^[0-9]{8}$/D', $site_id ) ) )
 			|| ! is_string( $private_key ) || ! preg_match( '/^[A-Za-z0-9_-]{16,256}$/D', $private_key )
 			|| ( null !== $http_get && ! is_callable( $http_get ) ) ) {
 			throw new \InvalidArgumentException( 'Invalid Payway sandbox configuration.' );
@@ -31,6 +32,12 @@ final class Payway_Sandbox_Transport implements Payway_Query_Transport {
 	public static function from_environment( $merchant_id, $site_id, $http_get = null ) {
 		$key = getenv( 'LCDA_PAYWAY_SANDBOX_PRIVATE_API_KEY' );
 		return new self( $merchant_id, $site_id, $key, $http_get );
+	}
+
+	/** Healthcheck has no payment identity; this instance cannot query payments. */
+	public static function healthcheck_from_environment( $http_get = null ) {
+		$key = getenv( 'LCDA_PAYWAY_SANDBOX_PRIVATE_API_KEY' );
+		return new self( null, null, $key, $http_get );
 	}
 
 	/** Fixed classification codes; no exception text, URLs or response bodies. */
@@ -53,6 +60,8 @@ final class Payway_Sandbox_Transport implements Payway_Query_Transport {
 
 	/** Direct ID lookup requires the frozen attempt for identity and amount binding. */
 	public function lookup_by_transaction_id( $id, array $attempt ) {
+		$this->last_error = null;
+		if ( null === $this->merchant_id || null === $this->site_id ) { return $this->fail( 'invalid_configuration' ); }
 		$payment = $this->fetch_payment_by_id( $id );
 		if ( null === $payment ) { return null; }
 		if ( ! is_string( $attempt['merchant_reference'] ?? null )
@@ -80,6 +89,7 @@ final class Payway_Sandbox_Transport implements Payway_Query_Transport {
 	/** Require exactly one matching record across the complete paginated list. */
 	public function lookup( $site_transaction_id ) {
 		$this->last_error = null;
+		if ( null === $this->merchant_id || null === $this->site_id ) { return $this->fail( 'invalid_configuration' ); }
 		if ( ! is_string( $site_transaction_id ) || ! preg_match( '/^LCDA-[A-F0-9]{32}$/D', $site_transaction_id ) ) {
 			return $this->fail( 'invalid_reference' );
 		}
