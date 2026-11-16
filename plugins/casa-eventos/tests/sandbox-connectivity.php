@@ -2,11 +2,12 @@
 /**
  * Explicitly opt-in, read-only sandbox healthcheck for later WP-CLI QA.
  * Run only in a disposable local WordPress clone:
- * LCDA_PAYWAY_SANDBOX_CONNECTIVITY=1 wp eval-file plugins/casa-eventos/tests/sandbox-connectivity.php -- --execute
- * Requires LCDA_PAYWAY_SANDBOX_PRIVATE_API_KEY in the process environment.
+ * wp eval-file plugins/casa-eventos/tests/sandbox-connectivity.php execute
+ * Requires LCDA_PAYWAY_SANDBOX_CONNECTIVITY=1 and LCDA_PAYWAY_SANDBOX_PRIVATE_API_KEY
+ * in the process environment.
  * Never pass keys on the command line.
  */
-if ( ! defined( 'WP_CLI' ) || ! WP_CLI || ! in_array( '--execute', $args ?? array(), true )
+if ( ! defined( 'WP_CLI' ) || ! WP_CLI || ! in_array( 'execute', $args ?? array(), true )
 	|| '1' !== getenv( 'LCDA_PAYWAY_SANDBOX_CONNECTIVITY' )
 	|| ! function_exists( 'wp_get_environment_type' ) || 'local' !== wp_get_environment_type()
 	|| ! class_exists( 'CasaEventos\Commerce\Payway_Sandbox_Transport' ) ) {
