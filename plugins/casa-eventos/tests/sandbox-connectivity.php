@@ -2,7 +2,7 @@
 /**
  * Explicitly opt-in, read-only sandbox healthcheck for later WP-CLI QA.
  * Run only in a disposable local WordPress clone:
- * wp eval-file plugins/casa-eventos/tests/sandbox-connectivity.php execute
+ * wp eval-file wp-content/plugins/casa-eventos/tests/sandbox-connectivity.php execute
  * Requires LCDA_PAYWAY_SANDBOX_CONNECTIVITY=1 and LCDA_PAYWAY_SANDBOX_PRIVATE_API_KEY
  * in the process environment.
  * Never pass keys on the command line.
