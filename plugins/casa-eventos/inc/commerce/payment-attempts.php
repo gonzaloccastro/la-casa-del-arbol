@@ -3,7 +3,7 @@
 namespace CasaEventos\Commerce;
 if ( ! defined( 'ABSPATH' ) ) { exit; }
 
-const PAYMENT_ATTEMPT_SCHEMA = 1;
+const PAYMENT_ATTEMPT_SCHEMA = 2;
 const PAYMENT_ATTEMPT_SCHEMA_OPTION = 'lcda_payment_attempt_schema';
 
 /** Implementations must return normalized results; this foundation never calls one. */
@@ -34,6 +34,7 @@ function install_payment_attempts() {
 		currency char(3) NOT NULL,
 		status varchar(32) NOT NULL,
 		active_slot tinyint(1) unsigned DEFAULT NULL,
+		dispatch_auth_hash char(64) NOT NULL DEFAULT '',
 		created_gmt datetime NOT NULL,
 		updated_gmt datetime NOT NULL,
 		PRIMARY KEY  (id),
@@ -45,7 +46,7 @@ function install_payment_attempts() {
 	dbDelta( $sql );
 	if ( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $table ) ) !== $table ) { return false; }
 	$columns = $wpdb->get_col( 'SHOW COLUMNS FROM ' . $table );
-	if ( ! is_array( $columns ) || array_diff( array( 'id', 'event_id', 'reservation_id', 'order_id', 'attempt_key', 'merchant_reference', 'amount_minor', 'currency', 'status', 'active_slot', 'created_gmt', 'updated_gmt' ), $columns ) ) { return false; }
+	if ( ! is_array( $columns ) || array_diff( array( 'id', 'event_id', 'reservation_id', 'order_id', 'attempt_key', 'merchant_reference', 'amount_minor', 'currency', 'status', 'active_slot', 'dispatch_auth_hash', 'created_gmt', 'updated_gmt' ), $columns ) ) { return false; }
 	foreach ( array( 'attempt_key' => array( 'attempt_key' ), 'merchant_reference' => array( 'merchant_reference' ), 'active_reservation' => array( 'reservation_id', 'active_slot' ) ) as $name => $expected ) {
 		$index = $wpdb->get_results( "SHOW INDEX FROM $table WHERE Key_name = '" . $name . "'" );
 		if ( ! is_array( $index ) || count( $index ) !== count( $expected ) || (int) $index[0]->Non_unique !== 0
@@ -191,21 +192,40 @@ function claim_payment_attempt_dispatch( $event_id, $reservation_id, $attempt_ke
 			|| 'prepared' !== $row->status ) {
 			return error( 'payment_pending', 'El intento requiere conciliacion antes de otro envio.' );
 		}
+		$allowed = reservation_payment_send_check( $reservation, time() );
+		if ( is_wp_error( $allowed ) ) { return $allowed; }
 		$order = wc_get_order( (int) $row->order_id );
 		if ( ! $order || ! checkout_order_matches( $order, $reservation, (string) $order->get_meta( '_lcda_ticket_buyer_hash' ) )
 			|| 'ARS' !== $order->get_currency() || 2 !== (int) wc_get_price_decimals()
 			|| ars_minor( (string) $order->get_total() ) !== (int) $row->amount_minor ) {
 			return error( 'payment_amount', 'El pedido cambio y no puede enviarse a cobro.' );
 		}
+		$dispatch_secret = bin2hex( random_bytes( 32 ) );
 		$updated = $wpdb->query( $wpdb->prepare(
-			'UPDATE ' . payment_attempts_table() . " SET status = 'unknown', updated_gmt = %s WHERE id = %d AND status = 'prepared' AND active_slot = 1 AND IS_USED_LOCK(%s) = CONNECTION_ID()",
-			gmdate( 'Y-m-d H:i:s' ), (int) $row->id, lock_name( $event_id )
+			'UPDATE ' . payment_attempts_table() . " SET status = 'unknown', dispatch_auth_hash = %s, updated_gmt = %s WHERE id = %d AND status = 'prepared' AND active_slot = 1 AND dispatch_auth_hash = '' AND IS_USED_LOCK(%s) = CONNECTION_ID()",
+			hash( 'sha256', $dispatch_secret ), gmdate( 'Y-m-d H:i:s' ), (int) $row->id, lock_name( $event_id )
 		) );
 		if ( 1 !== $updated ) { return error( 'payment_uncertain', 'El envio requiere conciliacion.' ); }
 		$row->status = 'unknown';
-		return payment_attempt_result( $row, false );
+		return array_merge( payment_attempt_result( $row, false ), array( 'dispatch_secret' => $dispatch_secret ) );
 	} catch ( \Throwable $exception ) { return error( 'payment_uncertain', 'El envio requiere conciliacion.' ); }
 	finally { if ( ! $owned_before ) { release( $event_id ); } }
+}
+
+/** One durable consumption before HTTP. A lost response is never retried. */
+function consume_payment_dispatch( array $attempt, $dispatch_secret ) {
+	global $wpdb;
+	if ( ! is_string( $dispatch_secret ) || ! preg_match( '/^[a-f0-9]{64}$/D', $dispatch_secret )
+		|| ! is_int( $attempt['id'] ?? null ) || ! is_int( $attempt['event_id'] ?? null )
+		|| ! is_string( $attempt['attempt_key'] ?? null ) || ! is_string( $attempt['merchant_reference'] ?? null )
+		|| ! is_int( $attempt['reservation_id'] ?? null ) || ! is_int( $attempt['order_id'] ?? null )
+		|| ! is_int( $attempt['amount_minor'] ?? null ) || 'ARS' !== ( $attempt['currency'] ?? null ) ) { return false; }
+	$updated = $wpdb->query( $wpdb->prepare(
+		'UPDATE ' . payment_attempts_table() . " SET dispatch_auth_hash = '', updated_gmt = %s WHERE id = %d AND event_id = %d AND reservation_id = %d AND order_id = %d AND attempt_key = %s AND merchant_reference = %s AND amount_minor = %d AND currency = 'ARS' AND status = 'unknown' AND active_slot = 1 AND dispatch_auth_hash = %s",
+		gmdate( 'Y-m-d H:i:s' ), $attempt['id'], $attempt['event_id'], $attempt['reservation_id'], $attempt['order_id'],
+		$attempt['attempt_key'], $attempt['merchant_reference'], $attempt['amount_minor'], hash( 'sha256', $dispatch_secret )
+	) );
+	return 1 === $updated;
 }
 
 /** Ambiguous transport can only escalate uncertainty; it never releases the T2 hold. */
@@ -224,7 +244,7 @@ function mark_payment_attempt_reconciliation_required( $event_id, $attempt_key )
 		if ( 'reconciliation_required' === $row->status ) { return payment_attempt_result( $row, true ); }
 		if ( 'unknown' !== $row->status ) { return error( 'payment_pending', 'El intento no admite esta transicion.' ); }
 		$updated = $wpdb->query( $wpdb->prepare(
-			'UPDATE ' . payment_attempts_table() . " SET status = 'reconciliation_required', updated_gmt = %s WHERE id = %d AND status = 'unknown' AND active_slot = 1 AND IS_USED_LOCK(%s) = CONNECTION_ID()",
+			'UPDATE ' . payment_attempts_table() . " SET status = 'reconciliation_required', dispatch_auth_hash = '', updated_gmt = %s WHERE id = %d AND status = 'unknown' AND active_slot = 1 AND IS_USED_LOCK(%s) = CONNECTION_ID()",
 			gmdate( 'Y-m-d H:i:s' ), (int) $row->id, lock_name( $event_id )
 		) );
 		if ( 1 !== $updated ) { return error( 'payment_uncertain', 'El intento requiere conciliacion.' ); }

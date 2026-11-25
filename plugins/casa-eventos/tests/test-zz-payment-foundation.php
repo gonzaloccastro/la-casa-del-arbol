@@ -34,13 +34,28 @@ class T4_Attempt_Db extends T2_Db {
 			$this->attempts[] = (object) array( 'id' => $this->next_attempt_id++, 'event_id' => (int) $match[1],
 				'reservation_id' => (int) $match[2], 'order_id' => (int) $match[3], 'attempt_key' => $match[4],
 				'merchant_reference' => $match[5], 'amount_minor' => (int) $match[6], 'currency' => 'ARS',
-				'status' => 'prepared', 'active_slot' => 1 );
+					'status' => 'prepared', 'active_slot' => 1, 'dispatch_auth_hash' => '' );
 			return 1;
 		}
 		if ( str_starts_with( $sql, 'UPDATE ' ) && str_contains( $sql, 'lcda_payment_attempts' )
 			&& preg_match( "/SET status = '(unknown|reconciliation_required)'.*WHERE id = ([0-9]+) AND status = '(prepared|unknown)'/", $sql, $match ) ) {
 			foreach ( $this->attempts as $row ) {
-				if ( (int) $row->id === (int) $match[2] && $row->status === $match[3] ) { $row->status = $match[1]; return 1; }
+				if ( (int) $row->id === (int) $match[2] && $row->status === $match[3] ) {
+					$row->status = $match[1];
+					if ( 'unknown' === $match[1] && preg_match( "/dispatch_auth_hash = '([a-f0-9]{64})'/", $sql, $auth ) ) { $row->dispatch_auth_hash = $auth[1]; }
+					if ( 'reconciliation_required' === $match[1] ) { $row->dispatch_auth_hash = ''; }
+					return 1;
+				}
+			}
+			return 0;
+		}
+		if ( str_starts_with( $sql, 'UPDATE ' ) && str_contains( $sql, 'lcda_payment_attempts' )
+			&& preg_match( "/SET dispatch_auth_hash = ''.*WHERE id = ([0-9]+).*attempt_key = '([^']+)'.*dispatch_auth_hash = '([a-f0-9]{64})'/", $sql, $match ) ) {
+			foreach ( $this->attempts as $row ) {
+				if ( (int) $row->id === (int) $match[1] && $row->attempt_key === $match[2]
+					&& 'unknown' === $row->status && hash_equals( $row->dispatch_auth_hash, $match[3] ) ) {
+					$row->dispatch_auth_hash = ''; return 1;
+				}
 			}
 			return 0;
 		}

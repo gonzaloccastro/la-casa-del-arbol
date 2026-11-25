@@ -5,6 +5,12 @@ use CasaEventos\Commerce;
 function t4_create_reply( $code, $body ) {
 	return array( 'response' => array( 'code' => $code ), 'body' => is_string( $body ) ? $body : wp_json_encode( $body ) );
 }
+/** Each transport fixture represents a separate, already won durable claim. */
+function t4_create_with_fixture_claim( $create, $attempt, $method ) {
+	$secret = bin2hex( random_bytes( 32 ) );
+	$GLOBALS['wpdb']->attempts[0]->dispatch_auth_hash = hash( 'sha256', $secret );
+	return $create->create( $attempt, $method, $secret );
+}
 
 t_group( 'T4-B2.3A/Payway sandbox creation' );
 $row = $GLOBALS['wpdb']->attempts[0];
@@ -28,7 +34,7 @@ $replies = array( t4_create_reply( 201, $payment ) );
 $before_reservation = $GLOBALS['wpdb']->rows[0]->status;
 $before_order = $GLOBALS['t10_order']->get_status();
 $before_tickets = count( $GLOBALS['wpdb']->tickets ?? array() );
-$result = $create->create( $attempt, $method );
+$result = t4_create_with_fixture_claim( $create, $attempt, $method );
 t_eq( 'acknowledged', $result['classification'] ?? null, 'approved POST is only an acknowledgement' );
 t_eq( '971344', $result['transaction_id'] ?? null, 'acknowledgement has provider ID only' );
 t_eq( 1, count( $requests ), 'one POST per invocation' );
@@ -61,15 +67,15 @@ foreach ( array( 'status' => 'prepared', 'amount_minor' => 1, 'merchant_referenc
 	'currency' => 'USD', 'order_id' => 999, 'replayed' => true ) as $field => $wrong ) {
 	$invalid = $attempt;
 	$invalid[ $field ] = $wrong;
-	t_eq( null, $create->create( $invalid, $method ), 'invalid or unclaimed attempt rejected: ' . $field );
+	t_eq( null, t4_create_with_fixture_claim( $create, $invalid, $method ), 'invalid or unclaimed attempt rejected: ' . $field );
 }
 $row->status = 'prepared';
-t_eq( null, $create->create( $attempt, $method ), 'durable ledger must show claimed state' );
+t_eq( null, t4_create_with_fixture_claim( $create, $attempt, $method ), 'durable ledger must show claimed state' );
 $row->status = 'unknown';
 foreach ( array( 'token' => 'invalid-token', 'payment_method_id' => '1', 'bin' => '45079' ) as $field => $wrong ) {
 	$invalid = $method;
 	$invalid[ $field ] = $wrong;
-	t_eq( null, $create->create( $attempt, $invalid ), 'invalid payment method rejected: ' . $field );
+	t_eq( null, t4_create_with_fixture_claim( $create, $attempt, $invalid ), 'invalid payment method rejected: ' . $field );
 }
 t_eq( 0, count( $requests ), 'all validation failures avoid POST' );
 
@@ -78,7 +84,7 @@ $rejected_payment = $payment;
 $rejected_payment['status'] = 'rejected';
 $rejected_payment['status_details']['error'] = array( 'type' => 'declined' );
 $replies = array( t4_create_reply( 201, $rejected_payment ) );
-t_eq( 'reported_rejection', $create->create( $attempt, $method )['classification'] ?? null, 'provider rejection is a report, not settlement' );
+t_eq( 'reported_rejection', t4_create_with_fixture_claim( $create, $attempt, $method )['classification'] ?? null, 'provider rejection is a report, not settlement' );
 t_eq( $before_reservation, $GLOBALS['wpdb']->rows[0]->status, 'reported rejection does not release stock' );
 
 foreach ( array( 'site_transaction_id' => 'other', 'site_id' => '99999999',
@@ -86,7 +92,7 @@ foreach ( array( 'site_transaction_id' => 'other', 'site_id' => '99999999',
 	$bad = $payment;
 	$bad[ $field ] = $wrong;
 	$replies = array( t4_create_reply( 201, $bad ) );
-	t_eq( null, $create->create( $attempt, $method ), 'response mismatch unresolved: ' . $field );
+	t_eq( null, t4_create_with_fixture_claim( $create, $attempt, $method ), 'response mismatch unresolved: ' . $field );
 	t_eq( 'identity_mismatch', $create->last_error_code(), 'identity mismatch classified' );
 }
 foreach ( array( t4_create_reply( 429, array( 'secret' => $method['token'] ) ),
@@ -95,21 +101,21 @@ foreach ( array( t4_create_reply( 429, array( 'secret' => $method['token'] ) ),
 	t4_create_reply( 201, array( 'unexpected' => true ) ) ) as $reply ) {
 	$replies = array( $reply );
 	$before = count( $requests );
-	t_eq( null, $create->create( $attempt, $method ), 'HTTP or invalid body stays unresolved' );
+	t_eq( null, t4_create_with_fixture_claim( $create, $attempt, $method ), 'HTTP or invalid body stays unresolved' );
 	t_eq( $before + 1, count( $requests ), 'failure never retries POST' );
 }
 $replies = array( new WP_Error( 'http_request_failed', 'timeout ' . $method['token'] ) );
 $before = count( $requests );
-t_eq( null, $create->create( $attempt, $method ), 'timeout stays unresolved' );
+t_eq( null, t4_create_with_fixture_claim( $create, $attempt, $method ), 'timeout stays unresolved' );
 t_eq( $before + 1, count( $requests ), 'timeout never retries POST' );
 t_eq( 'timeout', $create->last_error_code(), 'timeout classified without message' );
 $replies = array( new WP_Error( 'http_request_failed', 'connection ' . $method['token'] ) );
 $before = count( $requests );
-t_eq( null, $create->create( $attempt, $method ), 'connection failure stays unresolved' );
+t_eq( null, t4_create_with_fixture_claim( $create, $attempt, $method ), 'connection failure stays unresolved' );
 t_eq( $before + 1, count( $requests ), 'connection failure never retries POST' );
 t_eq( 'connection', $create->last_error_code(), 'connection classified without message' );
 $replies = array( t4_create_reply( 201, array_merge( $payment, array( 'status' => 'pending' ) ) ) );
-t_eq( null, $create->create( $attempt, $method ), 'unknown provider status stays unresolved' );
+t_eq( null, t4_create_with_fixture_claim( $create, $attempt, $method ), 'unknown provider status stays unresolved' );
 t_eq( 'unresolved_status', $create->last_error_code(), 'unknown status classified' );
 t_ok( ! str_contains( wp_json_encode( array( $result, $create->last_error_code() ) ), $method['token'] ), 'diagnostics exclude token' );
 t_ok( ! str_contains( wp_json_encode( array( $result, $create->last_error_code() ) ), $key ), 'diagnostics exclude private key' );

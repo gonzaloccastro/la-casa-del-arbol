@@ -293,6 +293,33 @@ function reservation_owner_row( $event_id, $reservation_id, $request_key ) {
 	return $row;
 }
 
+/** Recheck the original checkout deadline and sales cutoffs at the actual dispatch claim. */
+function reservation_payment_send_check( $row, $now ) {
+	if ( (int) $row->expires_at <= $now ) { return error( 'expired', 'La reserva ya no admite un envio nuevo.' ); }
+	$event = Core\Event::get( (int) $row->event_id );
+	$start = $event ? Core\gmt_datetime( $event->start_gmt() ) : null;
+	if ( ! $event || ! $start || $start->getTimestamp() <= $now || ! $event->is_actionable( $now )
+		|| Core\ACCESS_TICKETS !== $event->access_mode() || ! $event->is_before_sales_close( $now ) ) {
+		return error( 'closed', 'El evento ya no admite un intento nuevo.' );
+	}
+	$parent = parent_product( (int) $row->event_id );
+	if ( is_wp_error( $parent ) || ! $parent ) { return error( 'unknown', 'Los tipos requieren conciliacion.' ); }
+	$types = array();
+	foreach ( variations( $parent ) as $type ) { $types[ $type->get_id() ] = $type; }
+	$lines = json_decode( (string) $row->quantities, true );
+	if ( ! is_array( $lines ) || ! $lines ) { return error( 'ledger', 'La reserva guardada es invalida.' ); }
+	foreach ( $lines as $type_id => $quantity ) {
+		$type = $types[ $type_id ] ?? null;
+		if ( ! $type || '1' !== (string) $type->get_meta( '_lcda_ticket_active' ) ) { return error( 'closed', 'El tipo ya no admite pago.' ); }
+		$cutoff = (string) $type->get_meta( '_lcda_ticket_cutoff_gmt' );
+		if ( $cutoff ) {
+			$cutoff_time = Core\gmt_datetime( $cutoff );
+			if ( ! $cutoff_time || $cutoff_time->getTimestamp() <= $now ) { return error( 'closed', 'Cerro la venta del tipo.' ); }
+		}
+	}
+	return true;
+}
+
 function retain_unknown_payment( $event_id, $reservation_id, $request_key, $attempt_key, $now = null ) {
 	global $wpdb;
 	$event_id = integer_value( $event_id, 1 );
@@ -311,27 +338,8 @@ function retain_unknown_payment( $event_id, $reservation_id, $request_key, $atte
 		$hash = hash( 'sha256', $attempt_key );
 		if ( 'payment_pending' === $row->status && hash_equals( (string) $row->attempt_hash, $hash ) ) { return reservation_result( $row, $now, true ); }
 		if ( 'checkout_active' !== $row->status || (int) $row->expires_at <= $now ) { return error( 'expired', 'La reserva ya no admite un intento nuevo.' ); }
-		$event = Core\Event::get( $event_id );
-		$start = $event ? Core\gmt_datetime( $event->start_gmt() ) : null;
-		if ( ! $event || ! $start || $start->getTimestamp() <= $now || ! $event->is_actionable( $now )
-			|| Core\ACCESS_TICKETS !== $event->access_mode() || ! $event->is_before_sales_close( $now ) ) {
-			return error( 'closed', 'El evento ya no admite un intento nuevo.' );
-		}
-		$parent = parent_product( $event_id );
-		if ( is_wp_error( $parent ) || ! $parent ) { return error( 'unknown', 'Los tipos requieren conciliacion.' ); }
-		$types = array();
-		foreach ( variations( $parent ) as $type ) { $types[ $type->get_id() ] = $type; }
-		$lines = json_decode( (string) $row->quantities, true );
-		if ( ! is_array( $lines ) || ! $lines ) { return error( 'ledger', 'La reserva guardada es invalida.' ); }
-		foreach ( $lines as $type_id => $quantity ) {
-			$type = $types[ $type_id ] ?? null;
-			if ( ! $type || '1' !== (string) $type->get_meta( '_lcda_ticket_active' ) ) { return error( 'closed', 'El tipo ya no admite pago.' ); }
-			$cutoff = (string) $type->get_meta( '_lcda_ticket_cutoff_gmt' );
-			if ( $cutoff ) {
-				$cutoff_time = Core\gmt_datetime( $cutoff );
-				if ( ! $cutoff_time || $cutoff_time->getTimestamp() <= $now ) { return error( 'closed', 'Cerro la venta del tipo.' ); }
-			}
-		}
+		$allowed = reservation_payment_send_check( $row, $now );
+		if ( is_wp_error( $allowed ) ) { return $allowed; }
 		$updated = reservation_update( $event_id, $reservation_id, 'checkout_active', 'payment_pending', $hash );
 		if ( 1 !== $updated ) { return error( 'uncertain', 'El estado del intento requiere conciliación.' ); }
 		$row->status = 'payment_pending';

@@ -31,7 +31,7 @@ final class Payway_Sandbox_Create {
 	/** Fixed diagnostic codes only. An acknowledgement is never financial evidence. */
 	public function last_error_code() { return $this->last_error; }
 
-	public function create( array $attempt, array $payment_method ) {
+	public function create( array $attempt, array $payment_method, $dispatch_secret = null ) {
 		$this->last_error = null;
 		if ( ! $this->valid_claim( $attempt ) ) { return $this->fail( 'invalid_attempt' ); }
 		if ( ! is_string( $payment_method['token'] ?? null )
@@ -52,6 +52,9 @@ final class Payway_Sandbox_Create {
 			'sub_payments' => array(),
 		) );
 		if ( ! is_string( $body ) ) { return $this->fail( 'invalid_request' ); }
+		// Consume the claim in the database immediately before the sole HTTP call.
+		// Unknown status, even with a matching row, is never dispatch authority.
+		if ( ! consume_payment_dispatch( $attempt, $dispatch_secret ) ) { return $this->fail( 'dispatch_not_authorized' ); }
 		$args = array( 'method' => 'POST', 'timeout' => 8, 'redirection' => 0, 'sslverify' => true,
 			'reject_unsafe_urls' => true, 'blocking' => true, 'limit_response_size' => 65536,
 			'headers' => array( 'apikey' => $this->private_key, 'Accept' => 'application/json',
