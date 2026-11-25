@@ -14,6 +14,7 @@ require_once __DIR__ . '/payment-attempts.php';
 require_once __DIR__ . '/payment-reconciliation.php';
 require_once __DIR__ . '/payway-adapter.php';
 require_once __DIR__ . '/payway-sandbox-transport.php';
+require_once __DIR__ . '/payway-sandbox-create.php';
 require_once __DIR__ . '/tickets.php';
 require_once __DIR__ . '/reminders.php';
 require_once __DIR__ . '/refunds.php';
