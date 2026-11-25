@@ -52,8 +52,10 @@ $required = array(
 	'plugins/casa-eventos/tests/event-panel.test.cjs',
 	'plugins/casa-eventos/tests/operational.test.cjs',
 	'plugins/casa-eventos/tests/ticket-selector.test.cjs',
+	'plugins/casa-eventos/tests/payment-dispatch-race.test.cjs',
 );
 $scripts = array(
+	'plugins/casa-eventos/tests/payment-dispatch-race.test.cjs',
 	'plugins/casa-eventos/assets/admin/event-panel.js',
 	'plugins/casa-eventos/assets/admin/operational.js',
 	'plugins/casa-eventos/assets/public/ticket-selector.js',
@@ -107,6 +109,31 @@ foreach ( $scripts as $path ) {
 }
 qa_step( 'JavaScript syntax', ! $syntaxErrors, count( $scripts ) . ' files' . ( $syntaxErrors ? "\n" . implode( "\n", $syntaxErrors ) : '' ) );
 
+// The race fixture uses the unflagged node:sqlite DatabaseSync API and child processes.
+$nodeRaceProbe = <<<'JS'
+const [major, minor] = process.versions.node.split('.').map(Number);
+if (major < 22 || (major === 22 && minor < 13)) {
+  console.error('Payment dispatch race requires Node.js 22.13 or newer.');
+  process.exit(2);
+}
+try {
+  const { DatabaseSync } = require('node:sqlite');
+  const { spawn } = require('node:child_process');
+  if (typeof DatabaseSync !== 'function' || typeof spawn !== 'function') throw new Error('missing API');
+  const db = new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE probe (value INTEGER)');
+  if (db.prepare('INSERT INTO probe VALUES (?)').run(1).changes !== 1
+    || db.prepare('SELECT value FROM probe').get().value !== 1) throw new Error('SQLite unavailable');
+  db.close();
+} catch (error) {
+  console.error('Payment dispatch race requires working node:sqlite DatabaseSync.');
+  process.exit(2);
+}
+JS;
+list( $raceProbeCode, $raceProbeOutput ) = qa_run( array( $node, '-e', $nodeRaceProbe ), $root );
+qa_step( 'Payment dispatch race runtime', $raceProbeCode === 0,
+	'exit ' . $raceProbeCode . ( $raceProbeOutput !== '' ? "\n" . $raceProbeOutput : '' ) );
+
 $checks = array(
 	'PHP tests' => array( $php, $root . '/plugins/casa-eventos/tests/run.php' ),
 	'Architecture' => array( $php, $root . '/plugins/casa-eventos/tests/check-architecture.php' ),
@@ -114,6 +141,7 @@ $checks = array(
 	'Admin panel JS test' => array( $node, $root . '/plugins/casa-eventos/tests/event-panel.test.cjs' ),
 	'Operational JS test' => array( $node, $root . '/plugins/casa-eventos/tests/operational.test.cjs' ),
 	'Ticket selector JS test' => array( $node, $root . '/plugins/casa-eventos/tests/ticket-selector.test.cjs' ),
+	'Payment dispatch race test' => array( $node, $root . '/plugins/casa-eventos/tests/payment-dispatch-race.test.cjs' ),
 );
 foreach ( $checks as $name => $command ) {
 	list( $code, $output ) = qa_run( $command, $root );
