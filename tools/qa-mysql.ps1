@@ -5,6 +5,9 @@ Runs SQL integration tests in a new, execution-owned MySQL 8.4 instance.
 param(
     [string]$PhpPath = "$env:APPDATA\Local\lightning-services\php-8.2.29+0\bin\win64\php.exe",
     [string]$MySqlDPath = "$env:APPDATA\Local\lightning-services\mysql-8.4.0+2\bin\win64\bin\mysqld.exe",
+    [ValidateSet('Sql', 'WpWoo')]
+    [string]$Suite = 'Sql',
+    [string]$ArtifactDir = '',
     [ValidateSet('None', 'InitFail', 'InitTimeout', 'ServerFail', 'PortConflict', 'ServerExited', 'StalePid', 'UnrelatedPid', 'UncertainProcess')]
     [string]$Fault = 'None'
 )
@@ -80,6 +83,18 @@ try {
     $version = & $MySqlDPath --version
     if ($LASTEXITCODE -ne 0 -or $version -notmatch 'Ver 8\.4\.') { throw 'MySQL 8.4 is required.' }
 
+    $wpPhpArgs = @('-d', "extension_dir=$extensionDir", '-d', 'extension=mysqli', '-d', 'extension=zip',
+        '-d', 'extension=curl', '-d', 'extension=mbstring', '-d', 'extension=openssl',
+        '-d', 'extension=gd', '-d', 'extension=intl', '-d', 'extension=fileinfo')
+    if ($Suite -eq 'WpWoo') {
+        if ($Fault -ne 'None') { throw 'Lifecycle faults are only supported by the SQL suite.' }
+        if (-not $ArtifactDir) { $ArtifactDir = Join-Path (Split-Path -Parent $repo) 'lcda-qa-artifacts' }
+        $env:LCDA_QA_ARTIFACT_DIR = [IO.Path]::GetFullPath($ArtifactDir)
+        $preparer = Join-Path $repo 'tests\integration\wp-woo\prepare.php'
+        & $PhpPath @wpPhpArgs $preparer verify
+        if ($LASTEXITCODE -ne 0) { throw 'Pinned archive verification failed; no MySQL process was started.' }
+    }
+
     $root = Join-Path $tempBase ("lcda-mysql-" + $id)
     if (Test-Path -LiteralPath $root) { throw 'Execution directory already exists.' }
     [void](New-Item -ItemType Directory -Path $root)
@@ -146,6 +161,7 @@ try {
     $env:LCDA_TEST_EXTDIR = $extensionDir
     $env:LCDA_TEST_PIDFILE = $pidFile
     $env:LCDA_TEST_SERVER_PID = [string]$server.Id
+    $env:LCDA_QA_ROOT = $root
     $runner = Join-Path $repo 'tests\integration\mysql\run.php'
     $ready = $false
     if ($Fault -eq 'PortConflict') {
@@ -190,8 +206,21 @@ try {
         $preserve = $true
         Write-Host 'FAULT UncertainProcess: server identity marked uncertain'
     } else {
-        & $PhpPath -d "extension_dir=$extensionDir" -d extension=mysqli $runner
-        if ($LASTEXITCODE -ne 0) { throw "SQL integration suite failed with exit $LASTEXITCODE." }
+        if ($Suite -eq 'WpWoo') {
+            & $PhpPath @wpPhpArgs $preparer extract
+            if ($LASTEXITCODE -ne 0) { throw 'Verified archive extraction failed.' }
+            $setup = Join-Path $repo 'tests\integration\wp-woo\setup.php'
+            $wpRunner = Join-Path $repo 'tests\integration\wp-woo\run.php'
+            foreach ($phase in @('config', 'install', 'activate')) {
+                & $PhpPath @wpPhpArgs $setup $phase
+                if ($LASTEXITCODE -ne 0) { throw "WordPress $phase failed." }
+            }
+            & $PhpPath @wpPhpArgs $wpRunner
+            if ($LASTEXITCODE -ne 0) { throw 'WordPress/WooCommerce schema suite failed.' }
+        } else {
+            & $PhpPath -d "extension_dir=$extensionDir" -d extension=mysqli $runner
+            if ($LASTEXITCODE -ne 0) { throw "SQL integration suite failed with exit $LASTEXITCODE." }
+        }
     }
     $exitCode = 0
 } catch {

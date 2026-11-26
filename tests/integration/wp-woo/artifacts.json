@@ -1,0 +1,17 @@
+{
+  "wordpress": {
+    "version": "7.1.2",
+    "archive": "wordpress-7.1.2.zip",
+    "sha256": "8fc96c59a78b7219e4a130222b7fadb51b03e503e8b0123beaa7e28961c21ce2",
+    "source": "https://wordpress.org/wordpress-7.1.2.zip",
+    "root": "wordpress"
+  },
+  "woocommerce": {
+    "version": "11.2.0",
+    "archive": "woocommerce-11.2.0.zip",
+    "sha256": "66e91b45b057b64c73d4521111cea5bdc78c4c89de8fa2ca4b18b9422706d722",
+    "source": "https://downloads.wordpress.org/plugin/woocommerce.11.2.0.zip",
+    "root": "woocommerce",
+    "bundled_stable_tag": "11.1.2"
+  }
+}
