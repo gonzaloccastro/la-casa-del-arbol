@@ -1,7 +1,7 @@
 <?php
 /** Connection guard: no SQL mutation before identifying this disposable instance. */
 function qa_mysql_connect() {
-	foreach ( array( 'LCDA_TEST_ID', 'LCDA_TEST_PORT', 'LCDA_TEST_DATADIR', 'LCDA_TEST_DB', 'LCDA_TEST_PASSWORD' ) as $name ) {
+	foreach ( array( 'LCDA_TEST_ID', 'LCDA_TEST_PORT', 'LCDA_TEST_DATADIR', 'LCDA_TEST_DB', 'LCDA_TEST_PASSWORD', 'LCDA_TEST_PIDFILE', 'LCDA_TEST_SERVER_PID' ) as $name ) {
 		if ( ! getenv( $name ) ) { throw new RuntimeException( "Missing $name" ); }
 	}
 	$id = getenv( 'LCDA_TEST_ID' );
@@ -10,12 +10,16 @@ function qa_mysql_connect() {
 		throw new RuntimeException( 'Invalid execution identity.' );
 	}
 	mysqli_report( MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT );
-	$db = new mysqli( '127.0.0.1', 'lcda_test', getenv( 'LCDA_TEST_PASSWORD' ), $name, (int) getenv( 'LCDA_TEST_PORT' ) );
-	$server = $db->query( 'SELECT @@datadir, @@port, @@version' )->fetch_row();
+	$db = mysqli_init();
+	$db->options( MYSQLI_OPT_CONNECT_TIMEOUT, 2 );
+	$db->real_connect( '127.0.0.1', 'lcda_test', getenv( 'LCDA_TEST_PASSWORD' ), $name, (int) getenv( 'LCDA_TEST_PORT' ) );
+	$server = $db->query( 'SELECT @@datadir, @@port, @@version, @@pid_file' )->fetch_row();
 	$actual = realpath( $server[0] );
 	$expected = realpath( getenv( 'LCDA_TEST_DATADIR' ) );
 	if ( ! $actual || ! $expected || strcasecmp( str_replace( '\\', '/', $actual ), str_replace( '\\', '/', $expected ) ) !== 0
-		|| (int) $server[1] !== (int) getenv( 'LCDA_TEST_PORT' ) || strpos( $server[2], '8.4.' ) !== 0 ) {
+		|| (int) $server[1] !== (int) getenv( 'LCDA_TEST_PORT' ) || strpos( $server[2], '8.4.' ) !== 0
+		|| realpath( $server[3] ) !== realpath( getenv( 'LCDA_TEST_PIDFILE' ) )
+		|| trim( (string) @file_get_contents( getenv( 'LCDA_TEST_PIDFILE' ) ) ) !== getenv( 'LCDA_TEST_SERVER_PID' ) ) {
 		$db->close();
 		throw new RuntimeException( 'Connected server is not the execution-owned MySQL 8.4 instance.' );
 	}

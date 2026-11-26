@@ -4,47 +4,66 @@ Runs SQL integration tests in a new, execution-owned MySQL 8.4 instance.
 #>
 param(
     [string]$PhpPath = "$env:APPDATA\Local\lightning-services\php-8.2.29+0\bin\win64\php.exe",
-    [string]$MySqlDPath = "$env:APPDATA\Local\lightning-services\mysql-8.4.0+2\bin\win64\bin\mysqld.exe"
+    [string]$MySqlDPath = "$env:APPDATA\Local\lightning-services\mysql-8.4.0+2\bin\win64\bin\mysqld.exe",
+    [ValidateSet('None', 'InitFail', 'InitTimeout', 'ServerFail', 'PortConflict', 'ServerExited', 'StalePid', 'UnrelatedPid', 'UncertainProcess')]
+    [string]$Fault = 'None'
 )
 
 $ErrorActionPreference = 'Stop'
 $exitCode = 1
+$initializer = $null
 $server = $null
+$unrelated = $null
+$listener = $null
 $root = $null
 $data = $null
+$initFile = $null
+$serverVerified = $false
+$preserve = $false
 $id = [guid]::NewGuid().ToString('N')
 $tempBase = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
 $repo = Split-Path -Parent $PSScriptRoot
-$serverStart = $null
 
 function QuotedOption([string]$name, [string]$value) {
     return '--' + $name + '="' + $value + '"'
 }
 
-function Assert-OwnedProcess($process, [string]$executable, [string]$executionRoot, [datetime]$started) {
-    if ($null -eq $process -or $process.HasExited) { return $false }
-    $record = Get-Process -Id $process.Id -ErrorAction Stop
-    $actual = [IO.Path]::GetFullPath($record.Path)
-    $recordedId = (Get-Content -LiteralPath (Join-Path $executionRoot 'mysql.pid') -Raw).Trim()
-    if (-not [string]::Equals($actual, $executable, [StringComparison]::OrdinalIgnoreCase) -or
-        $recordedId -ne [string]$process.Id -or $record.StartTime -lt $started.AddSeconds(-2)) {
-        throw 'MySQL parent PID or executable does not match this run; leaving process and directory intact.'
-    }
-    return $true
+function New-OwnedProcess([string]$executable, [string[]]$arguments, [string]$workingDirectory) {
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = $executable
+    $info.Arguments = ($arguments -join ' ')
+    $info.WorkingDirectory = $workingDirectory
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $info
+    return $process
 }
 
-function Get-OwnedChild([string]$executionRoot, [string]$executable, [datetime]$started) {
-    $pidFile = Join-Path $executionRoot 'server.pid'
-    if (-not (Test-Path -LiteralPath $pidFile)) { return $null }
-    $pidText = (Get-Content -LiteralPath $pidFile -Raw).Trim()
-    if ($pidText -notmatch '^[0-9]+$') { throw 'Invalid MySQL child PID file.' }
-    $child = Get-Process -Id ([int]$pidText) -ErrorAction SilentlyContinue
-    if ($null -eq $child) { return $null }
-    if (-not [string]::Equals([IO.Path]::GetFullPath($child.Path), $executable, [StringComparison]::OrdinalIgnoreCase)) {
-        throw 'MySQL child PID points to an unrelated process.'
+function Stop-OwnedProcess($process, [string]$label) {
+    if ($null -eq $process) { return }
+    if (-not $process.HasExited) {
+        # Kill uses the retained Windows process handle. Never reopen by PID.
+        $process.Kill()
     }
-    if ($child.StartTime -lt $started.AddSeconds(-2)) { throw 'MySQL child predates this execution.' }
-    return $child
+    if (-not $process.WaitForExit(10000)) {
+        throw "$label did not exit; its data must be preserved."
+    }
+}
+
+function Assert-ExecutionRoot([string]$executionRoot, [string]$runId, [string]$temporaryBase) {
+    if (-not $executionRoot -or -not (Test-Path -LiteralPath $executionRoot -PathType Container)) { return $false }
+    $expected = [IO.Path]::GetFullPath((Join-Path $temporaryBase ("lcda-mysql-" + $runId)))
+    $marker = Join-Path $executionRoot 'owner.id'
+    if (-not [string]::Equals($executionRoot, $expected, [StringComparison]::OrdinalIgnoreCase) -or
+        -not $executionRoot.StartsWith(($temporaryBase + '\'), [StringComparison]::OrdinalIgnoreCase) -or
+        -not (Test-Path -LiteralPath $marker -PathType Leaf) -or
+        (Get-Content -LiteralPath $marker -Raw).Trim() -ne $runId -or
+        ((Get-Item -LiteralPath $executionRoot).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        return $false
+    }
+    return $true
 }
 
 try {
@@ -55,9 +74,7 @@ try {
     $MySqlDPath = [IO.Path]::GetFullPath($MySqlDPath)
     $phpDir = Split-Path -Parent $PhpPath
     $extensionDir = Join-Path $phpDir 'ext'
-    if (-not (Test-Path -LiteralPath (Join-Path $extensionDir 'php_mysqli.dll'))) {
-        throw 'PHP mysqli extension is unavailable.'
-    }
+    if (-not (Test-Path -LiteralPath (Join-Path $extensionDir 'php_mysqli.dll'))) { throw 'PHP mysqli extension is unavailable.' }
     $modules = & $PhpPath -d "extension_dir=$extensionDir" -d extension=mysqli -m
     if ($LASTEXITCODE -ne 0 -or -not ($modules -contains 'mysqli')) { throw 'PHP mysqli failed to load.' }
     $version = & $MySqlDPath --version
@@ -74,13 +91,25 @@ try {
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $listener.Start()
     $port = ([Net.IPEndPoint]$listener.LocalEndpoint).Port
-    $listener.Stop()
+    if ($Fault -ne 'PortConflict') { $listener.Stop(); $listener = $null }
     $baseDir = Split-Path -Parent (Split-Path -Parent $MySqlDPath)
-    $initOut = Join-Path $root 'initialize.stdout.log'
-    $initErr = Join-Path $root 'initialize.stderr.log'
-    $initArgs = @('--no-defaults', (QuotedOption 'basedir' $baseDir), (QuotedOption 'datadir' $data), '--initialize-insecure')
-    & $MySqlDPath @initArgs 1>$initOut 2>$initErr
-    if ($LASTEXITCODE -ne 0) { throw "MySQL data initialization failed with exit $LASTEXITCODE." }
+    $initLog = Join-Path $root 'initialize-error.log'
+    $initArgs = @('--no-defaults', '--no-monitor', (QuotedOption 'basedir' $baseDir),
+        (QuotedOption 'datadir' $data), (QuotedOption 'log-error' $initLog), '--initialize-insecure')
+    if ($Fault -eq 'InitFail') { $initArgs += '--lcda-invalid-initialization-option' }
+    $initializer = New-OwnedProcess $MySqlDPath $initArgs $root
+    if (-not $initializer.Start()) { throw 'Could not start MySQL initializer.' }
+    $initTimeout = 120000
+    if ($Fault -eq 'InitTimeout') { $initTimeout = 0 }
+    if (-not $initializer.WaitForExit($initTimeout)) {
+        $preserve = $true
+        Stop-OwnedProcess $initializer 'MySQL initializer'
+        throw 'MySQL initialization timed out; initializer stopped by its retained handle.'
+    }
+    if ($initializer.ExitCode -ne 0) {
+        $preserve = $true
+        throw "MySQL initialization failed with exit $($initializer.ExitCode)."
+    }
 
     $dbName = 'lcda_' + $id
     $testPassword = ([guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N'))
@@ -96,19 +125,17 @@ try {
     ) | Set-Content -LiteralPath $initFile -Encoding Ascii
 
     $serverLog = Join-Path $root 'mysql-error.log'
-    $serverOut = Join-Path $root 'mysql.stdout.log'
-    $serverErr = Join-Path $root 'mysql.stderr.log'
+    $pidFile = Join-Path $root 'server.pid'
     $serverArgs = @(
-        '--no-defaults', (QuotedOption 'basedir' $baseDir), (QuotedOption 'datadir' $data),
+        '--no-defaults', '--no-monitor', (QuotedOption 'basedir' $baseDir), (QuotedOption 'datadir' $data),
         "--port=$port", '--bind-address=127.0.0.1', '--mysqlx=OFF', '--skip-named-pipe',
         '--skip-shared-memory', '--skip-log-bin', '--skip-name-resolve',
         (QuotedOption 'init-file' $initFile), (QuotedOption 'log-error' $serverLog),
-        (QuotedOption 'pid-file' (Join-Path $root 'server.pid'))
+        (QuotedOption 'pid-file' $pidFile)
     )
-    $serverStart = Get-Date
-    $server = Start-Process -FilePath $MySqlDPath -ArgumentList $serverArgs -WindowStyle Hidden -PassThru -RedirectStandardOutput $serverOut -RedirectStandardError $serverErr
-    Set-Content -LiteralPath (Join-Path $root 'mysql.pid') -Value $server.Id -Encoding Ascii
-    if (-not (Assert-OwnedProcess $server $MySqlDPath $root $serverStart)) { throw 'MySQL server exited during startup.' }
+    if ($Fault -eq 'ServerFail') { $serverArgs += '--lcda-invalid-server-option' }
+    $server = New-OwnedProcess $MySqlDPath $serverArgs $root
+    if (-not $server.Start()) { throw 'Could not start disposable MySQL server.' }
 
     $env:LCDA_TEST_ID = $id
     $env:LCDA_TEST_PORT = [string]$port
@@ -117,24 +144,60 @@ try {
     $env:LCDA_TEST_PASSWORD = $testPassword
     $env:LCDA_TEST_PHP = $PhpPath
     $env:LCDA_TEST_EXTDIR = $extensionDir
+    $env:LCDA_TEST_PIDFILE = $pidFile
+    $env:LCDA_TEST_SERVER_PID = [string]$server.Id
     $runner = Join-Path $repo 'tests\integration\mysql\run.php'
     $ready = $false
+    if ($Fault -eq 'PortConflict') {
+        if (-not $server.WaitForExit(15000)) {
+            $preserve = $true
+            throw 'Port-conflict server did not exit within 15 seconds.'
+        }
+        $preserve = $true
+        throw 'Port-conflict server exited without an ownership probe, as expected.'
+    }
     for ($attempt = 0; $attempt -lt 40; $attempt++) {
         if ($server.HasExited) { break }
         & $PhpPath -d "extension_dir=$extensionDir" -d extension=mysqli $runner probe 2>$null
         if ($LASTEXITCODE -eq 0) { $ready = $true; break }
         Start-Sleep -Milliseconds 500
     }
-    if (-not $ready) { throw 'Disposable MySQL ownership probe failed or server did not become ready.' }
+    if (-not $ready) {
+        $preserve = $true
+        throw 'Server startup or run-owned database identity probe failed; data retained for inspection.'
+    }
+    $serverVerified = $true
+    if ($listener) { $listener.Stop(); $listener = $null }
     Remove-Item -LiteralPath $initFile -Force
-    Write-Host "Disposable MySQL 8.4 ready: run $id, port $port, PID $($server.Id)"
-    & $PhpPath -d "extension_dir=$extensionDir" -d extension=mysqli $runner
-    if ($LASTEXITCODE -ne 0) { throw "SQL integration suite failed with exit $LASTEXITCODE." }
+    Write-Host "Disposable MySQL 8.4 ready: run $id, port $port, owned PID $($server.Id)"
+
+    if ($Fault -eq 'ServerExited') {
+        Stop-OwnedProcess $server 'Disposable MySQL server'
+        Write-Host 'FAULT ServerExited: original server handle exited before cleanup'
+    } elseif ($Fault -eq 'StalePid') {
+        Set-Content -LiteralPath $pidFile -Value '999999999' -Encoding Ascii
+        $preserve = $true
+        Write-Host 'FAULT StalePid: PID file corrupted; no PID lookup will be used'
+    } elseif ($Fault -eq 'UnrelatedPid') {
+        $powerShellExe = (Get-Command powershell.exe -ErrorAction Stop).Source
+        $unrelated = New-OwnedProcess $powerShellExe @('-NoProfile', '-NonInteractive', '-Command', '"Start-Sleep -Seconds 60"') $root
+        if (-not $unrelated.Start()) { throw 'Could not start controlled unrelated helper.' }
+        Set-Content -LiteralPath $pidFile -Value $unrelated.Id -Encoding Ascii
+        $preserve = $true
+        Write-Host 'FAULT UnrelatedPid: PID file points to controlled helper, not MySQL'
+    } elseif ($Fault -eq 'UncertainProcess') {
+        $serverVerified = $false
+        $preserve = $true
+        Write-Host 'FAULT UncertainProcess: server identity marked uncertain'
+    } else {
+        & $PhpPath -d "extension_dir=$extensionDir" -d extension=mysqli $runner
+        if ($LASTEXITCODE -ne 0) { throw "SQL integration suite failed with exit $LASTEXITCODE." }
+    }
     $exitCode = 0
 } catch {
     Write-Error $_.Exception.Message -ErrorAction Continue
     if ($root -and (Test-Path -LiteralPath $root)) {
-        foreach ($logName in @('initialize.stdout.log', 'initialize.stderr.log', 'mysql-error.log', 'mysql.stderr.log')) {
+        foreach ($logName in @('initialize-error.log', 'mysql-error.log')) {
             $log = Join-Path $root $logName
             if (Test-Path -LiteralPath $log) {
                 Write-Host "Diagnostics from $logName"
@@ -143,51 +206,45 @@ try {
         }
     }
 } finally {
-    $safe = $false
-    if ($root -and $data -and (Test-Path -LiteralPath $root)) {
-        $expectedRoot = [IO.Path]::GetFullPath((Join-Path $tempBase ("lcda-mysql-" + $id)))
-        $marker = Join-Path $root 'owner.id'
-        $safe = [string]::Equals($root, $expectedRoot, [StringComparison]::OrdinalIgnoreCase) -and
-            $root.StartsWith(($tempBase + '\'), [StringComparison]::OrdinalIgnoreCase) -and
-            (Test-Path -LiteralPath $marker) -and
-            ((Get-Content -LiteralPath $marker -Raw).Trim() -eq $id) -and
-            -not ((Get-Item -LiteralPath $root).Attributes -band [IO.FileAttributes]::ReparsePoint)
+    if ($listener) { try { $listener.Stop() } catch { $preserve = $true } }
+    try {
+        Stop-OwnedProcess $server 'Disposable MySQL server'
+        Stop-OwnedProcess $initializer 'MySQL initializer'
+    } catch {
+        Write-Error $_.Exception.Message -ErrorAction Continue
+        $preserve = $true
+        $exitCode = 1
     }
-    if ($safe -and $server) {
-        try {
-            $hadPidFile = Test-Path -LiteralPath (Join-Path $root 'server.pid')
-            $child = Get-OwnedChild $root $MySqlDPath $serverStart
-            if (Assert-OwnedProcess $server $MySqlDPath $root $serverStart) {
-                Stop-Process -Id $server.Id -Force
-                $server.WaitForExit(10000) | Out-Null
-            }
-            if (-not $hadPidFile) {
-                throw 'MySQL child PID file is missing; parent stopped, directory retained for manual inspection.'
-            }
-            if ($child -and -not $child.HasExited) {
-                $checkedChild = Get-OwnedChild $root $MySqlDPath $serverStart
-                if ($checkedChild -and $checkedChild.Id -eq $child.Id) {
-                    Stop-Process -Id $child.Id -Force
-                    $child.WaitForExit(10000) | Out-Null
-                }
-            }
-            if ($child -and (Get-Process -Id $child.Id -ErrorAction SilentlyContinue)) { throw 'Owned MySQL child did not exit.' }
-        } catch {
-            Write-Error $_.Exception.Message -ErrorAction Continue
-            $safe = $false
-        }
+    if ($unrelated) {
+        $survived = -not $unrelated.HasExited
+        Write-Host "FAULT UnrelatedPid helper survived MySQL cleanup: $survived"
+        if (-not $survived) { $exitCode = 1 }
+        try { Stop-OwnedProcess $unrelated 'Controlled fault helper' } catch { $exitCode = 1 }
     }
-    if ($safe -and ($null -eq $server -or $server.HasExited)) {
-        $links = @(Get-ChildItem -LiteralPath $root -Recurse -Force -Attributes ReparsePoint -ErrorAction SilentlyContinue)
-        if ($links.Count -eq 0) {
-            Remove-Item -LiteralPath $root -Recurse -Force
-            Write-Host "Removed execution-owned directory $root"
-        } else {
-            Write-Error 'Reparse point found; leaving execution directory intact.' -ErrorAction Continue
-            $exitCode = 1
+    try {
+        if ($root -and (Assert-ExecutionRoot $root $id $tempBase)) {
+            if ($initFile -and (Test-Path -LiteralPath $initFile) -and
+                ($null -eq $server -or $server.HasExited) -and
+                ($null -eq $initializer -or $initializer.HasExited)) {
+                Remove-Item -LiteralPath $initFile -Force
+            }
+            if (-not $serverVerified -and $server) { $preserve = $true }
+            if ($preserve) {
+                Write-Host "Preserved run-owned directory for manual recovery: $root"
+            } elseif (($null -eq $server -or $server.HasExited) -and
+                ($null -eq $initializer -or $initializer.HasExited)) {
+                $links = @(Get-ChildItem -LiteralPath $root -Recurse -Force -Attributes ReparsePoint -ErrorAction Stop)
+                if ($links.Count -ne 0) { throw 'Reparse point found; no directory was deleted.' }
+                Remove-Item -LiteralPath $root -Recurse -Force
+                Write-Host "Removed execution-owned directory $root"
+            } else {
+                throw 'A run-owned process may still be using the data directory.'
+            }
+        } elseif ($root) {
+            throw 'Execution directory ownership could not be verified; no files were deleted.'
         }
-    } elseif ($root) {
-        Write-Error 'Ownership or process exit could not be verified; no directory was deleted.' -ErrorAction Continue
+    } catch {
+        Write-Error $_.Exception.Message -ErrorAction Continue
         $exitCode = 1
     }
 }
