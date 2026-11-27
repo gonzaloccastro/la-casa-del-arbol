@@ -13,7 +13,7 @@ function qa_payment_error( $value, $code, $message ) {
 	qa_payment_check( is_wp_error( $value ) && $code === $value->get_error_code(), $message );
 }
 
-function qa_payment_fixture() {
+function qa_payment_fixture( $prepare_attempt = true ) {
     global $wpdb;
     $orders_before = count( wc_get_orders( array( 'limit' => -1, 'return' => 'ids' ) ) );
 	qa_payment_check( '7.1.2' === $GLOBALS['wp_version'] && defined( 'WC_VERSION' ) && '11.2.0' === WC_VERSION, 'pinned WordPress and WooCommerce loaded' );
@@ -133,6 +133,11 @@ function qa_payment_fixture() {
 	qa_payment_check( 'ARS' === $order->get_currency()
 		&& $pricing['total'] === \CasaEventos\Commerce\ars_minor( (string) $order->get_total() ),
 		'Woo order total is ARS 230.00 from production pricing' );
+	if ( ! $prepare_attempt ) {
+		\CasaEventos\Commerce\release( $event_id );
+		return compact( 'event_id', 'event', 'type_id', 'stock_before', 'request_key', 'secret',
+			'attempt_key', 'reservation_id', 'order_id', 'pricing' );
+	}
 
 	$attempt = qa_payment_result( \CasaEventos\Commerce\prepare_payment_attempt(
 		$event_id, $reservation_id, $request_key, $secret, $attempt_key ), 'real payment attempt prepared' );

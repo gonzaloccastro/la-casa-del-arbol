@@ -23,6 +23,14 @@ $body = http_build_query( $request, '', '&', PHP_QUERY_RFC3986 );
 $parsed = Commerce\payment_endpoint_parse( $body );
 t_eq( array( 'action', 'event_id', 'reservation_id', 'request_key', 'checkout_nonce', 'attempt_key', 'token', 'payment_method_id', 'bin' ), array_keys( $parsed ), 'exact field contract' );
 t_eq( (int) $reservation->id, $parsed['reservation_id'], 'numeric IDs become integers' );
+foreach ( array( 'application/x-www-form-urlencoded', 'application/x-www-form-urlencoded; charset=UTF-8',
+	'APPLICATION/X-WWW-FORM-URLENCODED; CHARSET=utf-8' ) as $content_type ) {
+	t_eq( true, Commerce\payment_endpoint_content_type( $content_type ), 'supported form Content-Type accepted' );
+}
+foreach ( array( 'application/json', 'application/x-www-form-urlencoded; charset=ISO-8859-1',
+	'application/x-www-form-urlencoded; boundary=x', 'application/x-www-form-urlencoded; charset=UTF8' ) as $content_type ) {
+	t_eq( false, Commerce\payment_endpoint_content_type( $content_type ), 'unsupported form Content-Type rejected' );
+}
 foreach ( array( $body . '&token=' . $token, $body . '&amount=1', $body . '&order_id=501',
 	$body . '&pan=4111111111111111', $body . '&cvv=123', str_replace( 'token=', 'token%5B%5D=', $body ),
 	str_replace( 'event_id=' . $reservation->event_id, 'event_id=0', $body ),

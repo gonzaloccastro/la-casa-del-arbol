@@ -58,6 +58,12 @@ function payment_endpoint_csrf_valid( array $request, $secret ) {
 			$request['event_id'], $request['request_key'], $secret ), $request['checkout_nonce'] );
 }
 
+/** Only the two documented UTF-8 form encodings are accepted. */
+function payment_endpoint_content_type( $value ) {
+	return is_string( $value ) && 1 === preg_match(
+		'/^application\/x-www-form-urlencoded(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*utf-8)?[ \t]*$/iD', $value );
+}
+
 /** The order and amount are derived from persisted reservation/Woo data only. */
 function payment_endpoint_purchase( array $request, $secret ) {
 	if ( ! checkout_session_hash( $secret ) ) { return 'invalid'; }
@@ -97,13 +103,21 @@ function payment_endpoint_process( array $request, $secret, Payway_Sandbox_Creat
 }
 
 function payment_endpoint_post() {
+	try { payment_endpoint_post_checked(); }
+	catch ( \Throwable $exception ) {
+		// A failure at any point may follow a durable dispatch claim. Never invite a retry.
+		payment_endpoint_reply( 'uncertain', 202 );
+	}
+}
+
+function payment_endpoint_post_checked() {
 	if ( ! payment_endpoint_enabled() ) { payment_endpoint_reply( 'closed', 404 ); }
 	if ( 'POST' !== ( $_SERVER['REQUEST_METHOD'] ?? '' ) ) { payment_endpoint_reply( 'invalid', 405 ); }
 	nocache_headers();
 	if ( ! payment_endpoint_same_origin( $_SERVER['HTTP_ORIGIN'] ?? null, home_url( '/' ), is_ssl() ) ) {
 		payment_endpoint_reply( 'invalid', 403 );
 	}
-	if ( 'application/x-www-form-urlencoded' !== strtolower( trim( $_SERVER['CONTENT_TYPE'] ?? '' ) )
+	if ( ! payment_endpoint_content_type( $_SERVER['CONTENT_TYPE'] ?? null )
 		|| ! isset( $_SERVER['CONTENT_LENGTH'] ) || ! ctype_digit( (string) $_SERVER['CONTENT_LENGTH'] )
 		|| (int) $_SERVER['CONTENT_LENGTH'] > PAYMENT_ENDPOINT_MAX_BODY ) { payment_endpoint_reply( 'invalid', 400 ); }
 	$body = file_get_contents( 'php://input', false, null, 0, PAYMENT_ENDPOINT_MAX_BODY + 1 );
