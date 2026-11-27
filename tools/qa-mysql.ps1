@@ -5,7 +5,7 @@ Runs SQL integration tests in a new, execution-owned MySQL 8.4 instance.
 param(
     [string]$PhpPath = "$env:APPDATA\Local\lightning-services\php-8.2.29+0\bin\win64\php.exe",
     [string]$MySqlDPath = "$env:APPDATA\Local\lightning-services\mysql-8.4.0+2\bin\win64\bin\mysqld.exe",
-    [ValidateSet('Sql', 'WpWoo')]
+    [ValidateSet('Sql', 'WpWoo', 'WpWooPayment')]
     [string]$Suite = 'Sql',
     [string]$ArtifactDir = '',
     [ValidateRange(1, 3600)]
@@ -103,7 +103,7 @@ try {
     $wpPhpArgs = @('-d', "extension_dir=$extensionDir", '-d', 'extension=mysqli', '-d', 'extension=zip',
         '-d', 'extension=curl', '-d', 'extension=mbstring', '-d', 'extension=openssl',
         '-d', 'extension=gd', '-d', 'extension=intl', '-d', 'extension=fileinfo')
-    if ($Suite -eq 'WpWoo') {
+    if ($Suite -in @('WpWoo', 'WpWooPayment')) {
         if ($Fault -ne 'None') { throw 'Lifecycle faults are only supported by the SQL suite.' }
         if (-not $ArtifactDir) { $ArtifactDir = Join-Path (Split-Path -Parent $repo) 'lcda-qa-artifacts' }
         $env:LCDA_QA_ARTIFACT_DIR = [IO.Path]::GetFullPath($ArtifactDir)
@@ -213,17 +213,17 @@ try {
         $preserve = $true
         Write-Host 'FAULT UncertainProcess: server identity marked uncertain'
     } else {
-        if ($Suite -eq 'WpWoo') {
+        if ($Suite -in @('WpWoo', 'WpWooPayment')) {
             $extract = Invoke-TrackedPhp -Executable $PhpPath -Arguments ($wpPhpArgs + @($gateScript, $preparer, 'extract')) -WorkingDirectory $root -TimeoutSeconds $PhpTimeoutSeconds -Label 'Archive extraction' -GateScriptIndex $wpPhpArgs.Count
             if ($extract.ExitCode -ne 0) { throw 'Verified archive extraction failed.' }
             $setup = Join-Path $repo 'tests\integration\wp-woo\setup.php'
-            $wpRunner = Join-Path $repo 'tests\integration\wp-woo\run.php'
+            $wpRunner = Join-Path $repo $(if ($Suite -eq 'WpWooPayment') { 'tests\integration\wp-woo\payment-fixtures.php' } else { 'tests\integration\wp-woo\run.php' })
             foreach ($phase in @('config', 'install', 'activate')) {
                 $setupResult = Invoke-TrackedPhp -Executable $PhpPath -Arguments ($wpPhpArgs + @($gateScript, $setup, $phase)) -WorkingDirectory $root -TimeoutSeconds $PhpTimeoutSeconds -Label "WordPress $phase" -GateScriptIndex $wpPhpArgs.Count
                 if ($setupResult.ExitCode -ne 0) { throw "WordPress $phase failed." }
             }
-            $wpResult = Invoke-TrackedPhp -Executable $PhpPath -Arguments ($wpPhpArgs + @($gateScript, $wpRunner)) -WorkingDirectory $root -TimeoutSeconds $PhpTimeoutSeconds -Label 'WordPress/WooCommerce schema suite' -GateScriptIndex $wpPhpArgs.Count
-            if ($wpResult.ExitCode -ne 0) { throw 'WordPress/WooCommerce schema suite failed.' }
+            $wpResult = Invoke-TrackedPhp -Executable $PhpPath -Arguments ($wpPhpArgs + @($gateScript, $wpRunner)) -WorkingDirectory $root -TimeoutSeconds $PhpTimeoutSeconds -Label "WordPress/WooCommerce $Suite suite" -GateScriptIndex $wpPhpArgs.Count
+            if ($wpResult.ExitCode -ne 0) { throw "WordPress/WooCommerce $Suite suite failed with exit $($wpResult.ExitCode)." }
         } else {
             $sqlResult = Invoke-TrackedPhp -Executable $PhpPath -Arguments ($phpFlags + @($gateScript, $runner)) -WorkingDirectory $root -TimeoutSeconds $PhpTimeoutSeconds -Label 'SQL integration suite' -GateScriptIndex $phpFlags.Count
             if ($sqlResult.ExitCode -ne 0) { throw "SQL integration suite failed with exit $($sqlResult.ExitCode)." }

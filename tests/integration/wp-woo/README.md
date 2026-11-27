@@ -18,4 +18,14 @@ The extracted site exists only under the run directory. A temporary MU plugin bl
 
 The suite checks a fresh installation from the plugin's `init` hook, then runs the actual `CasaEventos\Commerce\install_payment_attempts()` and WordPress `dbDelta()` migration. Its v1 fixture reproduces the payment-attempt table declaration in historical commit `0d35557` (`plugins/casa-eventos/inc/commerce/payment-attempts.php`, `PAYMENT_ATTEMPT_SCHEMA = 1`). It checks historical row preservation, new empty dispatch hashes, repeat migration, InnoDB indexes, and a controlled failure using a nonalterable v1-shaped view. It verifies the option remains v1 and `prepare_payment_attempt()` fails closed. This slice does not run payment dispatch or concurrency workers.
 
+Run the independent, single-process real payment fixture in a fresh disposable database:
+
+```powershell
+powershell.exe -NoProfile -File .\tools\qa-mysql.ps1 -Suite WpWooPayment
+```
+
+It creates a published future Event and ticket variation through Casa Eventos and Woo CRUD, then uses the real guest reservation and checkout functions to create a pending order. It verifies the frozen ARS 200.00 ticket subtotal, ARS 30.00 service fee, ARS 230.00 order total, durable attempt preparation, unknown dispatch claim, single-use authorization and replay denial. It records the Woo HPOS mode actually used by that run. No Payway transport, order settlement, stock reduction, ticket issuance or public checkout activation occurs. The schema migration suite uses a different execution-owned database and retains its failure-injection view fixture.
+
+For runner failure propagation checks, setting `LCDA_QA_PAYMENT_FAIL=1` for one invocation makes the fixture exit 1 after verifying offline guards; the runner must return nonzero and clean its owned processes and directory.
+
 `php qa.php static` remains a separate command and has no MySQL dependency.
