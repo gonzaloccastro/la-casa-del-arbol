@@ -90,7 +90,10 @@ function Invoke-TrackedPhp {
         [switch]$InterruptBeforeAssign,
         [switch]$InterruptBeforeResume,
         [switch]$InjectResumeFailure,
-        [switch]$SimulateUncertainExit
+        [switch]$SimulateUncertainExit,
+        [string]$JobBarrierReadyPath = '',
+        [string]$JobBarrierReleasePath = '',
+        [int]$MinimumJobProcesses = 0
     )
     $job = New-Object LcdaQaPhpJob
     $process = $null
@@ -131,6 +134,15 @@ function Invoke-TrackedPhp {
             [IO.File]::Move($gateDraft, $gateFile)
         }
         if ($InterruptAfterStart) { Start-Sleep -Milliseconds 200; throw 'Controlled PHP phase interruption.' }
+        if ($JobBarrierReadyPath) {
+            if (-not $JobBarrierReleasePath -or $MinimumJobProcesses -lt 2) { throw 'Invalid PHP job barrier.' }
+            $barrierDeadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+            while (-not (Test-Path -LiteralPath $JobBarrierReadyPath -PathType Leaf) -and
+                -not $process.HasExited -and [DateTime]::UtcNow -lt $barrierDeadline) { Start-Sleep -Milliseconds 25 }
+            if (-not (Test-Path -LiteralPath $JobBarrierReadyPath -PathType Leaf)) { throw 'PHP job barrier was not reached.' }
+            if ($job.ActiveCount() -lt $MinimumJobProcesses) { throw 'PHP worker Job Object containment not proven.' }
+            [IO.File]::WriteAllText($JobBarrierReleasePath, 'go', [Text.Encoding]::ASCII)
+        }
         if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
             $timedOut = $true
             throw "$Label exceeded $TimeoutSeconds seconds."

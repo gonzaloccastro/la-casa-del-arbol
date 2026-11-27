@@ -71,6 +71,10 @@ PHP;
 		qa_setup_check( $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $woo_table ) ) === $woo_table, 'WooCommerce table installation incomplete.' );
 		$casa = activate_plugin( 'casa-eventos/casa-eventos.php' );
 		qa_setup_check( ! is_wp_error( $casa ) && is_plugin_active( 'casa-eventos/casa-eventos.php' ), 'Casa Eventos activation failed.' );
+		$storage = getenv( 'LCDA_QA_ORDER_STORAGE' );
+		if ( in_array( $storage, array( 'Legacy', 'Hpos' ), true ) ) {
+			update_option( 'woocommerce_custom_orders_table_enabled', 'Hpos' === $storage ? 'yes' : 'no' );
+		}
 		echo "PASS WooCommerce 11.2.0 and Casa Eventos activated\n";
 	}
 } catch ( Throwable $error ) { fwrite( STDERR, 'FAIL setup: ' . $error->getMessage() . "\n" ); exit( 1 ); }
