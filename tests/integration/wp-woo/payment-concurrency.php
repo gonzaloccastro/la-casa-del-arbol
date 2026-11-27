@@ -76,28 +76,14 @@ function race_fixture() {
 	return $fixture;
 }
 function race_state( $fixture, $status, $hash ) {
-	global $wpdb;
-	$a = \CasaEventos\Commerce\payment_attempt_row( $fixture['attempt_key'] );
-	$r = \CasaEventos\Commerce\reservation_by_id( $fixture['event_id'], $fixture['reservation_id'] );
-	$o = wc_get_order( $fixture['order_id'] );
-	$t = wc_get_product( $fixture['type_id'] );
-	race_check( ! is_wp_error( $a ) && $a && $status === $a->status && $hash === $a->dispatch_auth_hash
-		&& 1 === (int) $a->active_slot, 'durable attempt state and authorization hash' );
-	foreach ( $fixture['identity'] as $field => $value ) {
-		race_check( (string) $value === (string) $a->$field, 'frozen financial identity ' . $field );
-	}
-	$count = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . \CasaEventos\Commerce\payment_attempts_table() . ' WHERE reservation_id = %d', $fixture['reservation_id'] ) );
-	race_check( 1 === $count && 'payment_pending' === $r->status && (int) $r->order_id === $fixture['order_id'], 'one attempt and retained reservation' );
-	$held = \CasaEventos\Commerce\reservation_held( array( $r ), time() + 3600 );
-	race_check( ! is_wp_error( $held ) && 2 === $held['global'] && 2 === $held['types'][ $fixture['type_id'] ], 'capacity retained after checkout expiry' );
-	$tickets = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . \CasaEventos\Commerce\tickets_table() . ' WHERE order_id = %d', $fixture['order_id'] ) );
-	race_check( 'pending' === $o->get_status() && ! $o->get_date_paid() && 0 === $tickets
-		&& $fixture['stock_before'] === (int) $t->get_stock_quantity( 'edit' ), 'no settlement, tickets or stock reduction' );
-	$orders = wc_get_orders( array( 'limit' => -1, 'return' => 'ids' ) );
-	$linked = array_filter( $orders, static function ( $id ) use ( $fixture ) {
-		return (int) wc_get_order( $id )->get_meta( '_lcda_ticket_reservation_id' ) === $fixture['reservation_id'];
-	} );
-	race_check( count( $orders ) === $fixture['order_count'] && 1 === count( $linked ), 'no duplicate Woo order' );
+	static $inspection = 0;
+	$expected = array_intersect_key( $fixture, array_flip( array( 'event_id', 'reservation_id', 'order_id',
+		'type_id', 'attempt_key', 'identity', 'order_count', 'stock_before' ) ) );
+	$expected['status'] = $status;
+	$expected['auth_hash'] = $hash;
+	$expected['storage'] = getenv( 'LCDA_QA_ORDER_STORAGE' );
+	$results = race_workers( 'verify', $expected, 1, 'verify-' . $inspection++ );
+	race_check( true === $results[0]['value'], 'fresh-process persisted Woo, reservation, attempt and ticket state' );
 }
 function race_claim( $fixture, $group, $host = false ) {
 	$results = race_workers( 'claim', $fixture, 4, $group, $host );
@@ -154,7 +140,11 @@ try {
 		$results = race_workers( 'dispatch', $data, 4, 'dispatch-' . $response );
 		$sent = is_file( $log ) ? file( $log, FILE_IGNORE_NEW_LINES ) : array();
 		race_check( 1 === count( $sent ) && 'POST' === $sent[0], 'one offline POST callback under dispatch race' );
-		race_check( 1 === count( array_filter( $results, static function ( $item ) { return ( $item['value']['status'] ?? '' ) === 'reconciliation_required'; } ) ), 'one dispatch reaches uncertainty' );
+		$outcomes = array_values( array_filter( $results, static function ( $item ) {
+			return ( $item['value']['status'] ?? '' ) === 'reconciliation_required';
+		} ) );
+		race_check( 1 === count( $outcomes ) && 'uncertain' === ( $outcomes[0]['value']['classification'] ?? null ),
+			$response . ' classified uncertain by production orchestration' );
 		race_state( $f, 'reconciliation_required', '' );
 		$repeat = race_workers( 'dispatch', $data, 1, 'replay-' . $response );
 		race_check( isset( $repeat[0]['value']['error'] ) && 1 === count( file( $log ) ), 'uncertain dispatch replay makes no POST' );

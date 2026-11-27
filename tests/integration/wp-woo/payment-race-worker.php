@@ -29,7 +29,8 @@ try {
 			$result['value'] = \CasaEventos\Commerce\consume_payment_dispatch( $data['claim'], $data['secret'] );
 			break;
 		case 'dispatch':
-			$http = static function ( $url, $args ) use ( $data ) {
+			$recording_failed = false;
+			$http = static function ( $url, $args ) use ( $data, &$recording_failed ) {
 				if ( 'POST' !== ( $args['method'] ?? null ) || 'https://developers.decidir.com/api/v2/payments' !== $url ) {
 					throw new RuntimeException( 'unexpected offline HTTP request' );
 				}
@@ -37,14 +38,25 @@ try {
 				if ( ! is_array( $body ) || $body['site_transaction_id'] !== $data['reference'] ) {
 					throw new RuntimeException( 'unexpected payment reference' );
 				}
-				file_put_contents( $data['post_log'], "POST\n", FILE_APPEND | LOCK_EX );
+				$record = "POST\n";
+				$written = @file_put_contents( $data['post_log'], $record, FILE_APPEND | LOCK_EX );
+				if ( strlen( $record ) !== $written ) {
+					$recording_failed = true;
+					throw new RuntimeException( 'callback record incomplete' );
+				}
 				return 'timeout' === $data['response']
 					? new WP_Error( 'http_request_failed', 'timeout' )
 					: array( 'response' => array( 'code' => 200 ), 'body' => '{}' );
 			};
 			$transport = new \CasaEventos\Commerce\Payway_Sandbox_Create( 'merchant-1', '00020220', str_repeat( 'x', 32 ), $http );
 			$value = \CasaEventos\Commerce\dispatch_payway_payment( $data['purchase'], $data['method'], $transport );
+			// The production transport catches callback exceptions; the QA recorder must still fail the worker.
+			if ( $recording_failed ) { throw new RuntimeException( 'callback record incomplete' ); }
 			$result['value'] = is_wp_error( $value ) ? array( 'error' => $value->get_error_code() ) : $value;
+			break;
+		case 'verify':
+			require_once __DIR__ . '/payment-race-verify.php';
+			$result['value'] = qa_payment_race_verify( $data );
 			break;
 		case 'lock_holder':
 			$value = \CasaEventos\Commerce\acquire( $event );

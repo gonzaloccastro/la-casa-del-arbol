@@ -29,3 +29,13 @@ It creates a published future Event and ticket variation through Casa Eventos an
 For runner failure propagation checks, setting `LCDA_QA_PAYMENT_FAIL=1` for one invocation makes the fixture exit 1 after verifying offline guards; the runner must return nonzero and clean its owned processes and directory.
 
 `php qa.php static` remains a separate command and has no MySQL dependency.
+
+Run real payment concurrency against separate disposable legacy and HPOS installations:
+
+```powershell
+powershell.exe -NoProfile -File .\tools\qa-payment-concurrency.ps1
+```
+
+Each competing worker and the final-state verifier has a separate WordPress bootstrap and MySQL connection inside the run-owned PHP Job Object. The verifier starts after the competing workers exit and reads Woo orders and variation stock through fresh Woo CRUD objects. The injected HTTP callback records local POST invocations; the offline guard blocks external HTTP. Timeout and ambiguous responses must both classify as `uncertain`, retain the reservation, and leave the Woo order unpaid without tickets.
+
+The crash-after-consumption scenario verifies the durable state after `consume_payment_dispatch()` and terminates that worker before any simulated POST. It does not interrupt the complete `dispatch_payway_payment()` orchestration between consumption and its network POST, so it does not establish full coverage of that crash window or exactly-once network delivery.
