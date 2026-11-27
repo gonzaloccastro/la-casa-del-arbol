@@ -113,6 +113,13 @@ function qa_payment_fixture() {
 		&& 'pending' === $order->get_status() && 'lcda-ticket' === $order->get_created_via()
 		&& (int) $row->order_id === $order_id && 'checkout_active' === $row->status
 		&& ! $order->get_date_paid(), 'one linked pending unpaid guest order persisted' );
+	$endpoint_request = array( 'event_id' => $event_id, 'reservation_id' => $reservation_id,
+		'request_key' => $request_key );
+	qa_payment_check( ! \CasaEventos\Commerce\payment_endpoint_enabled()
+		&& true === \CasaEventos\Commerce\payment_endpoint_purchase( $endpoint_request, $secret ),
+		'default-closed endpoint validates the real owned pending Woo order' );
+	qa_payment_check( 'invalid' === \CasaEventos\Commerce\payment_endpoint_purchase(
+			$endpoint_request, str_repeat( '0', 64 ) ), 'foreign checkout session cannot own the real order' );
 	qa_payment_check( $orders_before + 1 === count( wc_get_orders( array( 'limit' => -1, 'return' => 'ids' ) ) ), 'exactly one new Woo order exists' );
 	qa_payment_check( \CasaEventos\Commerce\checkout_order_matches( $order, $row,
 		(string) $order->get_meta( '_lcda_ticket_buyer_hash' ) ), 'real order matches frozen reservation' );
