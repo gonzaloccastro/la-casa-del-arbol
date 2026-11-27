@@ -8,6 +8,8 @@ param(
     [ValidateSet('Sql', 'WpWoo')]
     [string]$Suite = 'Sql',
     [string]$ArtifactDir = '',
+    [ValidateRange(1, 3600)]
+    [int]$PhpTimeoutSeconds = 180,
     [ValidateSet('None', 'InitFail', 'InitTimeout', 'ServerFail', 'PortConflict', 'ServerExited', 'StalePid', 'UnrelatedPid', 'UncertainProcess')]
     [string]$Fault = 'None'
 )
@@ -17,6 +19,8 @@ $exitCode = 1
 $initializer = $null
 $server = $null
 $unrelated = $null
+$activePhpProcess = $null
+$activePhpJob = $null
 $listener = $null
 $root = $null
 $data = $null
@@ -26,6 +30,7 @@ $preserve = $false
 $id = [guid]::NewGuid().ToString('N')
 $tempBase = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
 $repo = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'qa-php-process.ps1')
 
 function QuotedOption([string]$name, [string]$value) {
     return '--' + $name + '="' + $value + '"'
@@ -78,10 +83,22 @@ try {
     $phpDir = Split-Path -Parent $PhpPath
     $extensionDir = Join-Path $phpDir 'ext'
     if (-not (Test-Path -LiteralPath (Join-Path $extensionDir 'php_mysqli.dll'))) { throw 'PHP mysqli extension is unavailable.' }
-    $modules = & $PhpPath -d "extension_dir=$extensionDir" -d extension=mysqli -m
-    if ($LASTEXITCODE -ne 0 -or -not ($modules -contains 'mysqli')) { throw 'PHP mysqli failed to load.' }
     $version = & $MySqlDPath --version
     if ($LASTEXITCODE -ne 0 -or $version -notmatch 'Ver 8\.4\.') { throw 'MySQL 8.4 is required.' }
+
+    $root = Join-Path $tempBase ("lcda-mysql-" + $id)
+    if (Test-Path -LiteralPath $root) { throw 'Execution directory already exists.' }
+    [void](New-Item -ItemType Directory -Path $root)
+    $root = [IO.Path]::GetFullPath($root)
+    $data = Join-Path $root 'data'
+    [void](New-Item -ItemType Directory -Path $data)
+    Set-Content -LiteralPath (Join-Path $root 'owner.id') -Value $id -Encoding Ascii
+    $env:LCDA_TEST_ID = $id
+    $env:LCDA_QA_ROOT = $root
+    $phpFlags = @('-d', "extension_dir=$extensionDir", '-d', 'extension=mysqli')
+    $gateScript = Join-Path $repo 'tests\integration\mysql\php-gate.php'
+    $modules = Invoke-TrackedPhp -Executable $PhpPath -Arguments ($phpFlags + @('-m')) -WorkingDirectory $root -TimeoutSeconds $PhpTimeoutSeconds -Label 'PHP module probe' -Quiet
+    if ($modules.ExitCode -ne 0 -or -not (($modules.Stdout -split "`r?`n") -contains 'mysqli')) { throw 'PHP mysqli failed to load.' }
 
     $wpPhpArgs = @('-d', "extension_dir=$extensionDir", '-d', 'extension=mysqli', '-d', 'extension=zip',
         '-d', 'extension=curl', '-d', 'extension=mbstring', '-d', 'extension=openssl',
@@ -91,17 +108,9 @@ try {
         if (-not $ArtifactDir) { $ArtifactDir = Join-Path (Split-Path -Parent $repo) 'lcda-qa-artifacts' }
         $env:LCDA_QA_ARTIFACT_DIR = [IO.Path]::GetFullPath($ArtifactDir)
         $preparer = Join-Path $repo 'tests\integration\wp-woo\prepare.php'
-        & $PhpPath @wpPhpArgs $preparer verify
-        if ($LASTEXITCODE -ne 0) { throw 'Pinned archive verification failed; no MySQL process was started.' }
+        $preflight = Invoke-TrackedPhp -Executable $PhpPath -Arguments ($wpPhpArgs + @($gateScript, $preparer, 'verify')) -WorkingDirectory $root -TimeoutSeconds $PhpTimeoutSeconds -Label 'Archive preflight' -GateScriptIndex $wpPhpArgs.Count
+        if ($preflight.ExitCode -ne 0) { throw 'Pinned archive verification failed; no MySQL process was started.' }
     }
-
-    $root = Join-Path $tempBase ("lcda-mysql-" + $id)
-    if (Test-Path -LiteralPath $root) { throw 'Execution directory already exists.' }
-    [void](New-Item -ItemType Directory -Path $root)
-    $root = [IO.Path]::GetFullPath($root)
-    $data = Join-Path $root 'data'
-    [void](New-Item -ItemType Directory -Path $data)
-    Set-Content -LiteralPath (Join-Path $root 'owner.id') -Value $id -Encoding Ascii
 
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $listener.Start()
@@ -152,7 +161,6 @@ try {
     $server = New-OwnedProcess $MySqlDPath $serverArgs $root
     if (-not $server.Start()) { throw 'Could not start disposable MySQL server.' }
 
-    $env:LCDA_TEST_ID = $id
     $env:LCDA_TEST_PORT = [string]$port
     $env:LCDA_TEST_DATADIR = $data
     $env:LCDA_TEST_DB = $dbName
@@ -161,7 +169,6 @@ try {
     $env:LCDA_TEST_EXTDIR = $extensionDir
     $env:LCDA_TEST_PIDFILE = $pidFile
     $env:LCDA_TEST_SERVER_PID = [string]$server.Id
-    $env:LCDA_QA_ROOT = $root
     $runner = Join-Path $repo 'tests\integration\mysql\run.php'
     $ready = $false
     if ($Fault -eq 'PortConflict') {
@@ -174,8 +181,8 @@ try {
     }
     for ($attempt = 0; $attempt -lt 40; $attempt++) {
         if ($server.HasExited) { break }
-        & $PhpPath -d "extension_dir=$extensionDir" -d extension=mysqli $runner probe 2>$null
-        if ($LASTEXITCODE -eq 0) { $ready = $true; break }
+        $probe = Invoke-TrackedPhp -Executable $PhpPath -Arguments ($phpFlags + @($gateScript, $runner, 'probe')) -WorkingDirectory $root -TimeoutSeconds ([Math]::Min($PhpTimeoutSeconds, 5)) -Label 'MySQL identity probe' -GateScriptIndex $phpFlags.Count -Quiet
+        if ($probe.ExitCode -eq 0) { $ready = $true; break }
         Start-Sleep -Milliseconds 500
     }
     if (-not $ready) {
@@ -207,19 +214,19 @@ try {
         Write-Host 'FAULT UncertainProcess: server identity marked uncertain'
     } else {
         if ($Suite -eq 'WpWoo') {
-            & $PhpPath @wpPhpArgs $preparer extract
-            if ($LASTEXITCODE -ne 0) { throw 'Verified archive extraction failed.' }
+            $extract = Invoke-TrackedPhp -Executable $PhpPath -Arguments ($wpPhpArgs + @($gateScript, $preparer, 'extract')) -WorkingDirectory $root -TimeoutSeconds $PhpTimeoutSeconds -Label 'Archive extraction' -GateScriptIndex $wpPhpArgs.Count
+            if ($extract.ExitCode -ne 0) { throw 'Verified archive extraction failed.' }
             $setup = Join-Path $repo 'tests\integration\wp-woo\setup.php'
             $wpRunner = Join-Path $repo 'tests\integration\wp-woo\run.php'
             foreach ($phase in @('config', 'install', 'activate')) {
-                & $PhpPath @wpPhpArgs $setup $phase
-                if ($LASTEXITCODE -ne 0) { throw "WordPress $phase failed." }
+                $setupResult = Invoke-TrackedPhp -Executable $PhpPath -Arguments ($wpPhpArgs + @($gateScript, $setup, $phase)) -WorkingDirectory $root -TimeoutSeconds $PhpTimeoutSeconds -Label "WordPress $phase" -GateScriptIndex $wpPhpArgs.Count
+                if ($setupResult.ExitCode -ne 0) { throw "WordPress $phase failed." }
             }
-            & $PhpPath @wpPhpArgs $wpRunner
-            if ($LASTEXITCODE -ne 0) { throw 'WordPress/WooCommerce schema suite failed.' }
+            $wpResult = Invoke-TrackedPhp -Executable $PhpPath -Arguments ($wpPhpArgs + @($gateScript, $wpRunner)) -WorkingDirectory $root -TimeoutSeconds $PhpTimeoutSeconds -Label 'WordPress/WooCommerce schema suite' -GateScriptIndex $wpPhpArgs.Count
+            if ($wpResult.ExitCode -ne 0) { throw 'WordPress/WooCommerce schema suite failed.' }
         } else {
-            & $PhpPath -d "extension_dir=$extensionDir" -d extension=mysqli $runner
-            if ($LASTEXITCODE -ne 0) { throw "SQL integration suite failed with exit $LASTEXITCODE." }
+            $sqlResult = Invoke-TrackedPhp -Executable $PhpPath -Arguments ($phpFlags + @($gateScript, $runner)) -WorkingDirectory $root -TimeoutSeconds $PhpTimeoutSeconds -Label 'SQL integration suite' -GateScriptIndex $phpFlags.Count
+            if ($sqlResult.ExitCode -ne 0) { throw "SQL integration suite failed with exit $($sqlResult.ExitCode)." }
         }
     }
     $exitCode = 0
@@ -236,6 +243,22 @@ try {
     }
 } finally {
     if ($listener) { try { $listener.Stop() } catch { $preserve = $true } }
+    if ($activePhpJob) {
+        try {
+            if ($activePhpJob.ActiveCount() -gt 0) { $activePhpJob.Terminate() }
+            $phpDeadline = [DateTime]::UtcNow.AddSeconds(10)
+            while ($activePhpJob.ActiveCount() -gt 0 -and [DateTime]::UtcNow -lt $phpDeadline) { Start-Sleep -Milliseconds 100 }
+            if ($activePhpJob.ActiveCount() -ne 0 -or -not $activePhpProcess.WaitForExit(10000)) { throw 'PHP process exit remains uncertain.' }
+            $activePhpProcess.Dispose()
+            $activePhpJob.Dispose()
+            $activePhpProcess = $null
+            $activePhpJob = $null
+        } catch {
+            Write-Error $_.Exception.Message -ErrorAction Continue
+            $preserve = $true
+            $exitCode = 1
+        }
+    }
     try {
         Stop-OwnedProcess $server 'Disposable MySQL server'
         Stop-OwnedProcess $initializer 'MySQL initializer'
@@ -254,14 +277,14 @@ try {
         if ($root -and (Assert-ExecutionRoot $root $id $tempBase)) {
             if ($initFile -and (Test-Path -LiteralPath $initFile) -and
                 ($null -eq $server -or $server.HasExited) -and
-                ($null -eq $initializer -or $initializer.HasExited)) {
+                ($null -eq $initializer -or $initializer.HasExited) -and $null -eq $activePhpJob) {
                 Remove-Item -LiteralPath $initFile -Force
             }
             if (-not $serverVerified -and $server) { $preserve = $true }
             if ($preserve) {
                 Write-Host "Preserved run-owned directory for manual recovery: $root"
             } elseif (($null -eq $server -or $server.HasExited) -and
-                ($null -eq $initializer -or $initializer.HasExited)) {
+                ($null -eq $initializer -or $initializer.HasExited) -and $null -eq $activePhpJob) {
                 $links = @(Get-ChildItem -LiteralPath $root -Recurse -Force -Attributes ReparsePoint -ErrorAction Stop)
                 if ($links.Count -ne 0) { throw 'Reparse point found; no directory was deleted.' }
                 Remove-Item -LiteralPath $root -Recurse -Force
