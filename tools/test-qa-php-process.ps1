@@ -16,11 +16,15 @@ function Check($condition, [string]$message) {
     if (-not $condition) { throw $message }
     Write-Host "PASS $message"
 }
-function Run-Fixture([string]$mode, [int]$timeout, [switch]$interrupt, [switch]$uncertain, [string]$marker = '') {
+function Run-Fixture([string]$mode, [int]$timeout, [switch]$interrupt, [switch]$uncertain, [string]$marker = '',
+    [switch]$createFailure, [switch]$assignFailure, [switch]$beforeAssign, [switch]$beforeResume,
+    [switch]$resumeFailure, [switch]$quiet) {
     $args = @($gate, $fixture, $mode)
     if ($marker) { $args += $marker }
     return Invoke-TrackedPhp -Executable $PhpPath -Arguments $args -WorkingDirectory $root `
-        -TimeoutSeconds $timeout -Label "fixture $mode" -GateScriptIndex 0 -InterruptAfterStart:$interrupt -SimulateUncertainExit:$uncertain
+        -TimeoutSeconds $timeout -Label "fixture $mode" -GateScriptIndex 0 -InterruptAfterStart:$interrupt `
+        -InjectCreateFailure:$createFailure -InjectAssignFailure:$assignFailure -InterruptBeforeAssign:$beforeAssign `
+        -InterruptBeforeResume:$beforeResume -InjectResumeFailure:$resumeFailure -SimulateUncertainExit:$uncertain -Quiet:$quiet
 }
 
 try {
@@ -34,6 +38,28 @@ try {
     Check ($failed.ExitCode -eq 17 -and $failed.Stderr -match 'fixture stderr' -and $null -eq $script:activePhpJob) 'nonzero exit and stderr capture'
     $already = Run-Fixture 'normal' 5
     Check ($already.ExitCode -eq 0 -and $null -eq $script:activePhpJob) 'already-exited PHP cleanup'
+
+    $large = Run-Fixture 'large' 10 -quiet
+    Check ($large.ExitCode -eq 0 -and $large.Stdout.Length -lt 1050000 -and $large.Stderr.Length -lt 1050000 -and
+        $large.Stdout.Contains('[output truncated]') -and $large.Stderr.Contains('[output truncated]')) 'large stdout and stderr drained with bounded diagnostics'
+
+    $blocked = Join-Path $root 'before-assignment.executed'
+    try { Run-Fixture 'normal' 5 -createFailure -marker $blocked | Out-Null; throw 'Creation failure was accepted.' }
+    catch { Check ($_.Exception.Message -match 'CreateProcessW') 'CreateProcess failure is reported' }
+    Check (-not (Test-Path -LiteralPath $blocked) -and $null -eq $script:activePhpJob) 'creation failure executes no PHP code'
+    try { Run-Fixture 'normal' 5 -beforeAssign -marker $blocked | Out-Null; throw 'Pre-assignment interruption was accepted.' }
+    catch { Check ($_.Exception.Message -match 'before PHP job assignment') 'pre-assignment interruption terminates suspended process' }
+    try { Run-Fixture 'normal' 5 -assignFailure -marker $blocked | Out-Null; throw 'Assignment failure was accepted.' }
+    catch { Check ($_.Exception.Message -match 'AssignProcessToJobObject failed') 'native assignment failure terminates suspended process' }
+    Check (-not (Test-Path -LiteralPath $blocked) -and $null -eq $script:activePhpJob) 'uncontained PHP never executes application code'
+    try { Run-Fixture 'normal' 5 -beforeResume -marker $blocked | Out-Null; throw 'Pre-resume interruption was accepted.' }
+    catch { Check ($_.Exception.Message -match 'before PHP thread resume') 'pre-resume interruption terminates contained process' }
+    try { Run-Fixture 'normal' 5 -resumeFailure -marker $blocked | Out-Null; throw 'Resume failure was accepted.' }
+    catch { Check ($_.Exception.Message -match 'ResumeThread failed') 'native ResumeThread failure terminates contained process' }
+    Check (-not (Test-Path -LiteralPath $blocked) -and $null -eq $script:activePhpJob) 'failed resume executes no PHP code'
+    $contained = Join-Path $root 'contained.executed'
+    $containedResult = Run-Fixture 'normal' 5 -marker $contained
+    Check ($containedResult.ExitCode -eq 0 -and (Test-Path -LiteralPath $contained)) 'application code runs only after contained resume'
 
     $start = [DateTime]::UtcNow
     try { Run-Fixture 'sleep' 1 -marker (Join-Path $root 'timeout.started') | Out-Null; throw 'Timeout was accepted.' }

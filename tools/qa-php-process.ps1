@@ -1,4 +1,5 @@
 # Execution-owned PHP process group. A Windows Job Object also contains PHP's child workers.
+if (-not ('LcdaQaPhpProcess' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'qa-php-native.cs') }
 if (-not ('LcdaQaPhpJob' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
@@ -53,8 +54,8 @@ public sealed class LcdaQaPhpJob : IDisposable {
             throw new Win32Exception(error, "SetInformationJobObject failed");
         }
     }
-    public void Assign(Process process) {
-        if (!AssignProcessToJobObject(handle, process.Handle))
+    public void Assign(IntPtr processHandle, bool simulateFailure) {
+        if (!AssignProcessToJobObject(handle, simulateFailure ? IntPtr.Zero : processHandle))
             throw new Win32Exception(Marshal.GetLastWin32Error(), "AssignProcessToJobObject failed");
     }
     public uint ActiveCount() {
@@ -84,12 +85,15 @@ function Invoke-TrackedPhp {
         [int]$GateScriptIndex = -1,
         [switch]$Quiet,
         [switch]$InterruptAfterStart,
+        [switch]$InjectCreateFailure,
+        [switch]$InjectAssignFailure,
+        [switch]$InterruptBeforeAssign,
+        [switch]$InterruptBeforeResume,
+        [switch]$InjectResumeFailure,
         [switch]$SimulateUncertainExit
     )
     $job = New-Object LcdaQaPhpJob
-    $process = New-Object System.Diagnostics.Process
-    $info = New-Object System.Diagnostics.ProcessStartInfo
-    $info.FileName = $Executable
+    $process = $null
     $gateFile = $null
     if ($GateScriptIndex -ge 0) {
         if ($GateScriptIndex -ge $Arguments.Count) { throw 'Invalid PHP gate script index.' }
@@ -98,15 +102,9 @@ function Invoke-TrackedPhp {
         $after = if ($GateScriptIndex + 1 -lt $Arguments.Count) { @($Arguments[($GateScriptIndex + 1)..($Arguments.Count - 1)]) } else { @() }
         $Arguments = @($before) + @($gateFile) + @($after)
     }
-    $info.Arguments = (($Arguments | ForEach-Object { Quote-PhpArgument $_ }) -join ' ')
-    $info.WorkingDirectory = $WorkingDirectory
-    $info.UseShellExecute = $false
-    $info.CreateNoWindow = $true
-    $info.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
-    $info.RedirectStandardOutput = $true
-    $info.RedirectStandardError = $true
-    $process.StartInfo = $info
+    $nativeArguments = (($Arguments | ForEach-Object { Quote-PhpArgument $_ }) -join ' ')
     $started = $false
+    $assigned = $false
     $verified = $false
     $outTask = $null
     $errTask = $null
@@ -115,18 +113,18 @@ function Invoke-TrackedPhp {
     $normalExit = $false
     $unexpectedDescendant = $false
     try {
-        if (-not $process.Start()) { throw "$Label could not start." }
+        if ($InjectCreateFailure) { $Executable = Join-Path $WorkingDirectory ('missing-php-' + [guid]::NewGuid().ToString('N') + '.exe') }
+        $process = [LcdaQaPhpProcess]::StartSuspended($Executable, $nativeArguments, $WorkingDirectory)
         $started = $true
         $script:activePhpProcess = $process
         $script:activePhpJob = $job
-        try { $job.Assign($process) } catch {
-            # Assignment can fail in a restricted parent job. Kill only this retained process handle.
-            if (-not $process.HasExited) { $process.Kill() }
-            if (-not $process.WaitForExit(10000)) { $script:preserve = $true }
-            throw
-        }
-        $outTask = $process.StandardOutput.ReadToEndAsync()
-        $errTask = $process.StandardError.ReadToEndAsync()
+        if ($InterruptBeforeAssign) { throw 'Controlled interruption before PHP job assignment.' }
+        $job.Assign($process.Handle, [bool]$InjectAssignFailure)
+        $assigned = $true
+        if ($InterruptBeforeResume) { throw 'Controlled interruption before PHP thread resume.' }
+        $outTask = [LcdaQaPhpOutput]::Drain($process.StandardOutput, 1048576)
+        $errTask = [LcdaQaPhpOutput]::Drain($process.StandardError, 1048576)
+        $process.Resume([bool]$InjectResumeFailure)
         if ($gateFile) {
             $gateDraft = $gateFile + '.tmp'
             [IO.File]::WriteAllText($gateDraft, "go`n", [Text.Encoding]::ASCII)
@@ -142,11 +140,12 @@ function Invoke-TrackedPhp {
     } finally {
         if ($started) {
             try {
+                if (-not $assigned) { $process.Terminate() }
                 if ($normalExit) {
                     $settle = [DateTime]::UtcNow.AddMilliseconds(500)
                     while ($job.ActiveCount() -gt 0 -and [DateTime]::UtcNow -lt $settle) { Start-Sleep -Milliseconds 25 }
                 }
-                if ($job.ActiveCount() -gt 0) {
+                if ($assigned -and $job.ActiveCount() -gt 0) {
                     if ($normalExit) { $unexpectedDescendant = $true }
                     $job.Terminate()
                 }
@@ -165,7 +164,7 @@ function Invoke-TrackedPhp {
         if ($verified) {
             if (-not $Quiet -and $started -and $outTask -and $outTask.Result) { Write-Host ($outTask.Result.TrimEnd()) }
             if (-not $Quiet -and $started -and $errTask -and $errTask.Result) { Write-Host ($errTask.Result.TrimEnd()) }
-            $process.Dispose()
+            if ($process) { $process.Dispose() }
             $job.Dispose()
             $script:activePhpProcess = $null
             $script:activePhpJob = $null
