@@ -221,7 +221,7 @@ try {
             if ($extract.ExitCode -ne 0) { throw 'Verified archive extraction failed.' }
             $setup = Join-Path $repo 'tests\integration\wp-woo\setup.php'
             $wpRunner = Join-Path $repo $(if ($Suite -eq 'WpWooPayment') { 'tests\integration\wp-woo\payment-fixtures.php' } elseif ($Suite -eq 'WpWooPaymentRace') { 'tests\integration\wp-woo\payment-concurrency.php' } elseif ($Suite -eq 'WpWooPaymentHttp') { 'tests\integration\wp-woo\payment-http.php' } else { 'tests\integration\wp-woo\run.php' })
-            if ($Suite -in @('WpWooPaymentRace', 'WpWooPaymentHttp')) { $env:LCDA_QA_ORDER_STORAGE = $OrderStorage }
+            if ($Suite -in @('WpWooPayment', 'WpWooPaymentRace', 'WpWooPaymentHttp')) { $env:LCDA_QA_ORDER_STORAGE = $OrderStorage }
             foreach ($phase in @('config', 'install', 'activate')) {
                 $setupResult = Invoke-TrackedPhp -Executable $PhpPath -Arguments ($wpPhpArgs + @($gateScript, $setup, $phase)) -WorkingDirectory $root -TimeoutSeconds $PhpTimeoutSeconds -Label "WordPress $phase" -GateScriptIndex $wpPhpArgs.Count
                 if ($setupResult.ExitCode -ne 0) { throw "WordPress $phase failed." }

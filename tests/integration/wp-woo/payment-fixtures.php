@@ -58,6 +58,72 @@ try {
 		'unresolved attempt retains two units after checkout expiry' );
 	qa_payment_check( ! \CasaEventos\Commerce\checkout_enabled() && ! $event->tickets_on_sale()
 		&& ! $order->needs_payment(), 'public checkout and order payment remain closed' );
+	qa_payment_check( (int) get_option( \CasaEventos\Commerce\PAYMENT_RECOVERY_OPTION, 0 ) === \CasaEventos\Commerce\PAYMENT_RECOVERY_SCHEMA,
+		'recovery schema installed in disposable site' );
+	$lookup = new class implements \CasaEventos\Commerce\Payway_Query_Transport {
+		public $response;
+		public $calls = 0;
+		public function lookup( $reference ) { ++$this->calls; return $this->response; }
+	};
+	$gateway = new \CasaEventos\Commerce\Payway_Gateway( array( 'merchant_id' => 'merchant-1', 'site_id' => '00020220' ), $lookup );
+	$payment = array( 'id' => 971344, 'site_transaction_id' => $reference,
+		'site_id' => '00020220', 'amount' => $pricing['total'], 'currency' => 'ARS',
+		'payment_type' => 'single', 'sub_payments' => array(), 'status' => 'pending',
+		'status_details' => array( 'error' => null ) );
+	$lookup->response = array( 'authenticated' => true, 'http_status' => 200,
+		'merchant_id' => 'merchant-1', 'payment' => $payment );
+	$recovery_now = time() + 61;
+	$recovery_status = \CasaEventos\Commerce\run_payment_recovery( $gateway, $recovery_now );
+	qa_payment_check( 'pending' === $recovery_status, 'real recovery schedules unknown provider result' );
+	$job = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . \CasaEventos\Commerce\payment_recovery_table() . ' WHERE attempt_id = %d', $attempt['id'] ) );
+	$row = \CasaEventos\Commerce\reservation_by_id( $event_id, $reservation_id );
+	qa_payment_check( $job && 'pending' === $job->status && 1 === (int) $job->attempts
+		&& 'payment_pending' === $row->status && 'pending' === wc_get_order( $order_id )->get_status(),
+		'unknown lookup persists retry and retains order and reservation' );
+	qa_payment_check( 'idle' === \CasaEventos\Commerce\run_payment_recovery( $gateway, $recovery_now ) && 1 === $lookup->calls,
+		'concurrent wake cannot requery before due time' );
+	$lookup->response['payment']['status'] = 'rejected';
+	qa_payment_check( 'settled' === \CasaEventos\Commerce\run_payment_recovery( $gateway, (int) $job->due_at ),
+		'verified provider rejection settles through existing reconciler' );
+	$row = \CasaEventos\Commerce\reservation_by_id( $event_id, $reservation_id );
+	$stored = \CasaEventos\Commerce\payment_attempt_row( $attempt_key );
+	qa_payment_check( 'declined' === $stored->status && null === $stored->active_slot
+		&& 'checkout_active' === $row->status && 'pending' === wc_get_order( $order_id )->get_status(),
+		'rejected result releases pending hold without marking Woo paid' );
+	qa_payment_check( 0 === (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . \CasaEventos\Commerce\tickets_table()
+		. ' WHERE order_id = %d', $order_id ) ), 'rejected result issues no tickets' );
+
+	// A separate persisted purchase proves approval and idempotent ticket issuance.
+	extract( qa_payment_fixture(), EXTR_OVERWRITE );
+	$claim = qa_payment_result( \CasaEventos\Commerce\claim_payment_attempt_dispatch( $event_id, $reservation_id, $attempt_key ),
+		'second attempt claimed without sending payment' );
+	$reference = $claim['merchant_reference'];
+	$lookup->response['payment'] = array( 'id' => 971345, 'site_transaction_id' => $reference,
+		'site_id' => '00020220', 'amount' => $pricing['total'], 'currency' => 'ARS',
+		'payment_type' => 'single', 'sub_payments' => array(), 'status' => 'approved',
+		'status_details' => array( 'error' => null ) );
+	qa_payment_check( 'settled' === \CasaEventos\Commerce\run_payment_recovery( $gateway, time() + 61 ),
+		'verified provider approval settles through existing reconciler' );
+	$row = \CasaEventos\Commerce\reservation_by_id( $event_id, $reservation_id );
+	$order = wc_get_order( $order_id );
+	$stored = \CasaEventos\Commerce\payment_attempt_row( $attempt_key );
+	$tickets = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . \CasaEventos\Commerce\tickets_table()
+		. ' WHERE order_id = %d', $order_id ) );
+	qa_payment_check( 'approved' === $stored->status && 'paid' === $row->status && $order->get_date_paid()
+		&& in_array( $order->get_status(), array( 'processing', 'completed' ), true ) && 2 === $tickets,
+		'approved result completes Woo and issues exactly two tickets' );
+	qa_payment_check( 'idle' === \CasaEventos\Commerce\run_payment_recovery( $gateway, time() + 3600 )
+		&& 2 === (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . \CasaEventos\Commerce\tickets_table()
+		. ' WHERE order_id = %d', $order_id ) ), 'repeated recovery does not duplicate tickets' );
+	$wpdb->query( $wpdb->prepare( "UPDATE " . \CasaEventos\Commerce\payment_recovery_table()
+		. " SET status = 'running', lease_until = %d WHERE attempt_id = %d", time() - 1, $attempt['id'] ) );
+	qa_payment_check( 'repaired' === \CasaEventos\Commerce\run_payment_recovery( $gateway, time() ),
+		'crash after settlement repairs stale operational lease' );
+	$job = $wpdb->get_row( $wpdb->prepare( 'SELECT status,last_code FROM ' . \CasaEventos\Commerce\payment_recovery_table()
+		. ' WHERE attempt_id = %d', $attempt['id'] ) );
+	qa_payment_check( 'settled' === $job->status && 'approved' === $job->last_code
+		&& 2 === (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . \CasaEventos\Commerce\tickets_table()
+		. ' WHERE order_id = %d', $order_id ) ), 'crash repair preserves issued tickets' );
 	echo "Observed ARS 200.00 base + ARS 30.00 fee = ARS 230.00; amount_minor 23000; reference $reference\n";
 	echo "WordPress/WooCommerce real payment fixture suite passed.\n";
 } catch ( Throwable $error ) { fwrite( STDERR, 'FAIL payment fixture: ' . $error->getMessage() . "\n" ); exit( 1 ); }
