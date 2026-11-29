@@ -98,6 +98,29 @@ function http_send( $server, $fixture, $body, $options = array() ) {
 	if ( false === $response ) { throw new RuntimeException( 'loopback HTTP failed: ' . curl_error( $handle ) ); }
 	$result = http_result( $handle, $response ); curl_close( $handle ); return $result;
 }
+/** Exercise the real guest admin-post handler and inspect its standalone HTML. */
+function http_checkout_page( $server, $fixture, $options = array() ) {
+	$fields = array( 'action' => 'lcda_ticket_submit', 'event_id' => $fixture['event_id'],
+		'reservation_id' => $fixture['reservation_id'], 'request_key' => $fixture['request_key'],
+		'checkout_nonce' => \CasaEventos\Commerce\checkout_csrf( 'submit:' . $fixture['reservation_id'],
+			$fixture['event_id'], $fixture['request_key'], $fixture['secret'] ),
+		'first_name' => 'QA', 'last_name' => 'Buyer', 'email' => 'buyer@example.invalid',
+		'phone' => '+54 11 5555 0101', 'newsletter' => '0' );
+	$fields = array_replace( $fields, $options['fields'] ?? array() );
+	$cookie = $options['cookie'] ?? $fixture['secret'];
+	$headers = array( 'Host: qa.invalid', 'Content-Type: application/x-www-form-urlencoded',
+		'Cookie: lcda_ticket_session=' . $cookie,
+		'X-LCDA-QA-Gates: ' . getenv( 'LCDA_TEST_ID' ) . ':checkout' );
+	$handle = curl_init( 'http://127.0.0.1:' . $server['port'] . '/wp-admin/admin-post.php?action=lcda_ticket_submit' );
+	curl_setopt_array( $handle, array( CURLOPT_POST => true,
+		CURLOPT_POSTFIELDS => http_build_query( $fields, '', '&', PHP_QUERY_RFC3986 ),
+		CURLOPT_HTTPHEADER => $headers, CURLOPT_RETURNTRANSFER => true, CURLOPT_HEADER => true,
+		CURLOPT_FOLLOWLOCATION => false, CURLOPT_CONNECTTIMEOUT => 5, CURLOPT_TIMEOUT => 25,
+		CURLOPT_PROXY => '' ) );
+	$response = curl_exec( $handle );
+	if ( false === $response ) { throw new RuntimeException( 'checkout page HTTP failed: ' . curl_error( $handle ) ); }
+	$result = http_result( $handle, $response ); curl_close( $handle ); return $result;
+}
 function http_expect( $response, $code, $status, $label ) {
 	$data = json_decode( $response['body'], true );
 	$public = $response['headers'] . $response['body'];
@@ -132,6 +155,23 @@ try {
 	if ( '1' === getenv( 'LCDA_QA_PAYMENT_HTTP_FAIL' ) ) { throw new RuntimeException( 'controlled HTTP suite failure' ); }
 	for ( $i = 0; $i < 4; $i++ ) { $servers[] = http_start_server( $i ); }
 	$server = $servers[0]; $body = http_request_body( $fixture );
+	$page = http_checkout_page( $server, $fixture );
+	http_check( 200 === $page['code'] && str_contains( $page['body'], '<h1>Pedido pendiente</h1>' )
+		&& str_contains( $page['body'], 'ARS 200.00' ) && str_contains( $page['body'], 'ARS 30.00' )
+		&& str_contains( $page['body'], 'ARS 230.00' ) && str_contains( $page['body'], (string) $fixture['order_id'] ),
+		'real guest pending page shows frozen Woo total and order reference' );
+	http_check( ! preg_match( '/<script\b|data-decidir|name="(?:card_number|security_code|token)"|decidir\.js|<button\b/i', $page['body'] )
+		&& ! str_contains( $page['body'], $fixture['secret'] ) && ! str_contains( $page['body'], $fixture['request_key'] )
+		&& 0 === http_post_count(), 'pending page exposes no card capture, token, secret or payment POST' );
+	$foreign_page = http_checkout_page( $server, $fixture, array( 'cookie' => str_repeat( 'b', 64 ) ) );
+	http_check( 403 === $foreign_page['code'] && ! str_contains( $foreign_page['body'], 'ARS 230.00' ),
+		'foreign guest cookie cannot see order summary' );
+	$bad_nonce_page = http_checkout_page( $server, $fixture,
+		array( 'fields' => array( 'checkout_nonce' => str_repeat( '0', 64 ) ) ) );
+	http_check( 403 === $bad_nonce_page['code'] && ! str_contains( $bad_nonce_page['body'], 'ARS 230.00' ),
+		'bad checkout CSRF cannot see order summary' );
+	http_check( 1 === count( wc_get_orders( array( 'limit' => -1, 'return' => 'ids' ) ) )
+		&& 0 === http_post_count(), 'checkout replay created no second order or payment POST' );
 	http_expect( http_send( $server, $fixture, $body, array( 'gate' => '' ) ), 404, 'closed', 'both gates closed by default' );
 	http_expect( http_send( $server, $fixture, $body, array( 'gate' => 'checkout' ) ), 404, 'closed', 'payment gate independently closed' );
 	http_expect( http_send( $server, $fixture, $body, array( 'gate' => 'payment' ) ), 404, 'closed', 'checkout gate independently closed' );
@@ -148,6 +188,9 @@ try {
 	$order->update_meta_data( '_lcda_ticket_reservation_id', $fixture['reservation_id'] ); $order->save();
 	$order->set_total( '231.00' ); $order->save();
 	http_expect( http_send( $server, $fixture, $body ), 403, 'invalid', 'tampered Woo total rejected' );
+	$altered_page = http_checkout_page( $server, $fixture );
+	http_check( 400 === $altered_page['code'] && ! str_contains( $altered_page['body'], '<h1>Pedido pendiente</h1>' )
+		&& ! str_contains( $altered_page['body'], 'ARS 230.00' ), 'tampered Woo total cannot render pending page' );
 	$order->set_total( '230.00' ); $order->save();
 	http_expect( http_send( $server, $fixture, $body . '&extra=' . str_repeat( 'x', 2048 ) ), 400, 'invalid', 'oversized body rejected' );
 	foreach ( array( $body . '&token=12345678-1234-1234-1234-123456789abc',
