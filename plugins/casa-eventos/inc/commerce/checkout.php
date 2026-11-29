@@ -526,14 +526,44 @@ function checkout_post_submit() {
 	if ( ! hash_equals( checkout_csrf( 'submit:' . $reservation_id, $event_id, $key, $secret ), $nonce ) ) { wp_die( 'Solicitud inválida', '', array( 'response' => 403 ) ); }
 	$result = submit_guest_checkout( $event_id, $reservation_id, $key, $secret, $_POST );
 	if ( is_wp_error( $result ) ) { wp_die( esc_html( $result->get_error_message() ), '', array( 'response' => 400 ) ); }
+	$summary = checkout_pending_order_summary( $event_id, $reservation_id, $key, $secret, $result['order_id'] );
+	if ( is_wp_error( $summary ) ) { wp_die( esc_html( $summary->get_error_message() ), '', array( 'response' => 409 ) ); }
 	checkout_document_start( 'Pedido pendiente' );
 	?>
 	<a class="casa-checkout-page__back" href="<?php echo esc_url( get_permalink( $event_id ) ); ?>">← Volver al evento</a>
 	<h1>Pedido pendiente</h1>
-	<p>Pedido <?php echo esc_html( $result['order_id'] ); ?> creado. El pago aún no está disponible.</p>
+	<p class="casa-checkout-page__notice">Pedido <?php echo esc_html( $result['order_id'] ); ?> creado. Conservá este número para consultar tu compra.</p>
+	<div class="casa-checkout-page__pricing" aria-label="Resumen del pedido">
+		<p><span>Subtotal de entradas</span><span><?php echo esc_html( 'ARS ' . ars_amount( $summary['base'] ) ); ?></span></p>
+		<p><span>Cargo de servicio</span><span><?php echo esc_html( 'ARS ' . ars_amount( $summary['fee'] ) ); ?></span></p>
+		<p><strong>Total del pedido</strong><strong><?php echo esc_html( 'ARS ' . ars_amount( $summary['total'] ) ); ?></strong></p>
+	</div>
+	<p role="status">El pago online todavía no está disponible. No ingreses datos de tu tarjeta en esta página.</p>
+	<p>La creación del pedido no confirma un pago ni emite entradas. Para conocer cómo continuar, consultá con La Casa del Árbol e indicá el número de pedido.</p>
 	<?php
 	checkout_document_end();
 	exit;
+}
+
+/** Render only the frozen, owner-bound Woo order amount; never trust POST totals. */
+function checkout_pending_order_summary( $event_id, $reservation_id, $request_key, $secret, $order_id ) {
+	$row = reservation_owner_row( $event_id, $reservation_id, $request_key );
+	if ( is_wp_error( $row ) || ! $row || ! checkout_session_hash( $secret )
+		|| ! hash_equals( (string) $row->session_hash, checkout_session_hash( $secret ) )
+		|| (int) $row->order_id !== (int) $order_id ) {
+		return error( 'owner', 'No se puede verificar el pedido.' );
+	}
+	$order = wc_get_order( (int) $order_id );
+	if ( ! $order || ! checkout_order_matches( $order, $row, (string) $order->get_meta( '_lcda_ticket_buyer_hash' ) )
+		|| 'ARS' !== $order->get_currency() || 2 !== (int) wc_get_price_decimals() ) {
+		return error( 'unknown', 'El pedido requiere verificación.' );
+	}
+	$pricing = pricing_from_snapshot( json_decode( (string) $row->snapshot, true ), json_decode( (string) $row->quantities, true ) );
+	if ( is_wp_error( $pricing ) || ars_minor( (string) $order->get_total() ) !== $pricing['total']
+		|| ars_minor( (string) $order->get_meta( '_lcda_ticket_buyer_total' ) ) !== $pricing['total'] ) {
+		return error( 'unknown', 'El total del pedido requiere verificación.' );
+	}
+	return $pricing;
 }
 add_action( 'admin_post_nopriv_lcda_ticket_start', __NAMESPACE__ . '\\checkout_post_start' );
 add_action( 'admin_post_lcda_ticket_start', __NAMESPACE__ . '\\checkout_post_start' );

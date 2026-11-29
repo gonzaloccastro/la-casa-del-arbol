@@ -63,6 +63,14 @@ $reservation->expires_at = time() - 1;
 t_eq( 'closed', Commerce\payment_endpoint_purchase( $parsed, $secret ), 'expired reservation denied' );
 $reservation->expires_at = time() + 900;
 t_eq( true, Commerce\payment_endpoint_purchase( $parsed, $secret ), 'valid owned pending order accepted' );
+$summary = Commerce\checkout_pending_order_summary( $parsed['event_id'], $parsed['reservation_id'], $request_key, $secret, $order->get_id() );
+t_eq( 23000, $summary['total'], 'pending page displays server-owned total' );
+t_ok( is_wp_error( Commerce\checkout_pending_order_summary( $parsed['event_id'], $parsed['reservation_id'], $request_key,
+	str_repeat( 'b', 64 ), $order->get_id() ) ), 'foreign guest session cannot read pending summary' );
+$base_order->total = '231.00';
+t_ok( is_wp_error( Commerce\checkout_pending_order_summary( $parsed['event_id'], $parsed['reservation_id'], $request_key,
+	$secret, $order->get_id() ) ), 'tampered Woo total cannot be rendered' );
+$base_order->total = '230.00';
 $reservation->status = 'failed';
 t_eq( 'closed', Commerce\payment_endpoint_purchase( $parsed, $secret ), 'terminal reservation cannot report payment pending' );
 $reservation->status = 'checkout_active';
