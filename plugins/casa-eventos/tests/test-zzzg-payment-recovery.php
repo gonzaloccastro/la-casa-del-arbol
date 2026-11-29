@@ -2,6 +2,13 @@
 /** B2.3B-3: offline worker, durable lease, backoff and financial hold. */
 use CasaEventos\Commerce;
 
+class T4_Recovery_Transport implements Commerce\Payway_Query_Transport {
+	public $code = 'not_found';
+	public $queries = 0;
+	public function lookup( $reference ) { ++$this->queries; return null; }
+	public function last_error_code() { return $this->code; }
+}
+
 class T4_Recovery_Db extends T4_Attempt_Db {
 	public $recovery = array();
 	public function get_row( $sql ) {
@@ -10,9 +17,11 @@ class T4_Recovery_Db extends T4_Attempt_Db {
 			$now = (int) ( $match[1] ?? 0 );
 			foreach ( $this->attempts as $attempt ) {
 				$job = $this->recovery[ $attempt->id ] ?? null;
-				if ( $job && 'running' === $job->status && $job->lease_until <= $now
-					&& in_array( $attempt->status, array( 'approved', 'declined', 'manual_resolution' ), true ) ) {
-					return (object) array( 'attempt_id' => $attempt->id, 'lease_until' => $job->lease_until, 'status' => $attempt->status );
+				if ( $job && in_array( $job->status, array( 'running', 'pending', 'manual_intervention' ), true )
+					&& $job->lease_until <= $now && in_array( $attempt->status, array( 'approved', 'declined', 'manual_resolution' ), true )
+					&& ( 'manual_resolution' !== $attempt->status || 'manual_intervention' !== $job->status ) ) {
+					return (object) array( 'attempt_id' => $attempt->id, 'recovery_status' => $job->status,
+						'lease_until' => $job->lease_until, 'status' => $attempt->status );
 				}
 			}
 			return null;
@@ -66,7 +75,8 @@ class T4_Recovery_Db extends T4_Attempt_Db {
 				preg_match( "/SET status = '([^']+)'/", $sql, $state );
 				preg_match( "/last_code = '([^']+)'/", $sql, $code );
 				preg_match( '/AND lease_until = ([0-9]+)/', $sql, $lease );
-				if ( 'running' !== $job->status || $job->lease_until !== (int) ( $lease[1] ?? 0 ) ) { return 0; }
+				preg_match( "/AND status = '([^']+)'/", $sql, $old_state );
+				if ( $job->status !== ( $old_state[1] ?? null ) || $job->lease_until !== (int) ( $lease[1] ?? 0 ) ) { return 0; }
 				$job->status = $state[1]; $job->last_code = $code[1]; $job->lease_until = 0; return 1;
 			}
 			preg_match( "/SET status = '([^']+)', due_at = ([0-9]+), lease_until = 0, last_code = '([^']+)'/", $sql, $fields );
@@ -128,15 +138,22 @@ t_eq( 'idle', Commerce\run_payment_recovery( $gateway, $now + 300 ), 'crashed wo
 t_eq( 'pending', Commerce\run_payment_recovery( $gateway, $now + 901 ), 'expired lease resumes same attempt' );
 t_eq( 3, $job->attempts, 'resume consumes a bounded retry' );
 
-$gateway->result = null;
+$transport = new T4_Recovery_Transport();
+$failed_lookup = new Commerce\Payway_Gateway( array( 'merchant_id' => 'merchant-1', 'site_id' => '00020220' ), $transport );
 $job->due_at = $now + 902;
-t_eq( 'pending', Commerce\run_payment_recovery( $gateway, $now + 902 ), 'missing record remains uncertain' );
-t_eq( 'payment_evidence', $job->last_code, 'only fixed error code is persisted' );
+t_eq( 'pending', Commerce\run_payment_recovery( $failed_lookup, $now + 902 ), 'missing record remains uncertain' );
+t_eq( 'provider_not_found', $job->last_code, 'missing record has fixed diagnostic code' );
 t_eq( 'payment_pending', $reservation->status, 'missing record retains inventory' );
 $job->due_at = $now + 903;
-t_eq( 'pending', Commerce\run_payment_recovery( $gateway, $now + 903 ), 'transport failure remains uncertain' );
+$transport->code = 'timeout';
+t_eq( 'pending', Commerce\run_payment_recovery( $failed_lookup, $now + 903 ), 'transport failure remains uncertain' );
+t_eq( 'provider_timeout', $job->last_code, 'timeout has fixed diagnostic code' );
 $job->due_at = $now + 904;
-t_eq( 'manual_intervention', Commerce\run_payment_recovery( $gateway, $now + 904 ), 'bounded retries exhaust to manual intervention' );
+$transport->code = 'ambiguous';
+t_eq( 'ambiguous', $failed_lookup->last_lookup_error_code(), 'ambiguous lookup classification is available without payload' );
+t_eq( 'manual_intervention', Commerce\run_payment_recovery( $failed_lookup, $now + 904 ), 'bounded retries exhaust to manual intervention' );
+$transport->code = 'secret-looking-value';
+t_eq( null, $failed_lookup->last_lookup_error_code(), 'unrecognized transport text is not exposed' );
 t_eq( Commerce\PAYMENT_RECOVERY_MAX_ATTEMPTS, $job->attempts, 'retry limit enforced' );
 t_eq( 'payment_pending', $reservation->status, 'exhaustion does not release capacity' );
 t_ok( in_array( 'LCDA payment recovery: manual intervention (exhausted)', $order->notes, true ), 'Woo order flags manual operation' );
@@ -179,5 +196,39 @@ $attempt->status = 'approved'; $job->status = 'running'; $job->lease_until = $no
 t_eq( 'repaired', Commerce\run_payment_recovery( $payway, $now + 100301 ), 'terminal attempt repairs stale worker lease' );
 t_eq( 'settled', $job->status, 'repair records terminal operational status' );
 t_eq( $before + 1, $order->completions, 'repair performs no payment or ticket write' );
+$job->status = 'pending';
+t_eq( 'repaired', Commerce\run_payment_recovery( $payway, $now + 100302 ), 'expired overlap cannot strand pending operational status' );
+t_eq( 'settled', $job->status, 'pending terminal attempt is repaired' );
+$job->status = 'manual_intervention';
+t_eq( 'repaired', Commerce\run_payment_recovery( $payway, $now + 100303 ), 'late verified result repairs exhausted operational status' );
+t_eq( 'settled', $job->status, 'manual escalation becomes settled after verified result' );
+$attempt->status = 'manual_resolution'; $job->status = 'pending';
+t_eq( 'repaired', Commerce\run_payment_recovery( $payway, $now + 100304 ), 'financial incident repairs pending worker state' );
+t_eq( 'manual_intervention', $job->status, 'financial incident remains for manual intervention' );
+
+$plugin_source = file_get_contents( dirname( __DIR__ ) . '/casa-eventos.php' );
+$uninstall_source = file_get_contents( dirname( __DIR__ ) . '/uninstall.php' );
+t_ok( str_contains( $plugin_source, 'wp_clear_scheduled_hook( CasaEventos\\Commerce\\PAYMENT_RECOVERY_HOOK )' ), 'deactivation clears recovery cron' );
+t_ok( str_contains( $uninstall_source, "wp_clear_scheduled_hook( 'casa_eventos/recover_payment' )" ), 'uninstall clears recovery cron' );
+
+$GLOBALS['t_recovery_cron_due'] = 0;
+$GLOBALS['t_recovery_cron_calls'] = 0;
+function wp_next_scheduled( $hook ) { return $GLOBALS['t_recovery_cron_due']; }
+function wp_schedule_event( $due, $recurrence, $hook ) {
+	++$GLOBALS['t_recovery_cron_calls'];
+	if ( 1 === $GLOBALS['t_recovery_cron_calls'] ) { return false; }
+	$GLOBALS['t_recovery_cron_due'] = $due;
+	return true;
+}
+Commerce\maybe_schedule_payment_recovery();
+t_eq( 0, $GLOBALS['t_recovery_cron_due'], 'transient cron scheduling failure leaves no false success' );
+Commerce\maybe_schedule_payment_recovery();
+t_ok( $GLOBALS['t_recovery_cron_due'] > time(), 'next init repairs missing cron event' );
+Commerce\maybe_schedule_payment_recovery();
+t_eq( 2, $GLOBALS['t_recovery_cron_calls'], 'existing cron event is not duplicated' );
+$GLOBALS['t_recovery_cron_due'] = 0;
+Commerce\maybe_schedule_payment_recovery();
+t_eq( 3, $GLOBALS['t_recovery_cron_calls'], 'lost cron event is scheduled again' );
+t_eq( 300, Commerce\payment_recovery_interval( array() )['lcda_payment_recovery_5m']['interval'], 'cron interval remains bounded' );
 
 $GLOBALS['wpdb'] = $old_db;

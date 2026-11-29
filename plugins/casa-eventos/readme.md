@@ -63,7 +63,7 @@ Estructura:
 
 ```
 casa-eventos.php          bootstrap, activación (roles, rewrite) y desactivación
-uninstall.php             no borra contenido; solo quita el rol Programador y las capacidades del plugin
+uninstall.php             preserva contenido y registros comerciales; quita permisos y el cron de recuperación
 inc/core/                 Event Core: único código que conoce el esquema (_casa_*)
   schema.php              claves, enumeraciones, defaults (filtrables)
   datetime.php            hora local ↔ GMT, meses, "ahora" (nunca la zona por defecto de PHP)

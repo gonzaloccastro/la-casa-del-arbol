@@ -124,6 +124,30 @@ try {
 	qa_payment_check( 'settled' === $job->status && 'approved' === $job->last_code
 		&& 2 === (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . \CasaEventos\Commerce\tickets_table()
 		. ' WHERE order_id = %d', $order_id ) ), 'crash repair preserves issued tickets' );
+
+	// Exhausted automatic lookup does not prevent a later verified manual reconciliation.
+	extract( qa_payment_fixture(), EXTR_OVERWRITE );
+	qa_payment_result( \CasaEventos\Commerce\claim_payment_attempt_dispatch( $event_id, $reservation_id, $attempt_key ),
+		'late-result attempt claimed without sending payment' );
+	$lookup->response['payment'] = array( 'id' => 971346, 'site_transaction_id' => $reference,
+		'site_id' => '00020220', 'amount' => $pricing['total'], 'currency' => 'ARS',
+		'payment_type' => 'single', 'sub_payments' => array(), 'status' => 'approved',
+		'status_details' => array( 'error' => null ) );
+	$wpdb->query( $wpdb->prepare( "INSERT INTO " . \CasaEventos\Commerce\payment_recovery_table()
+		. " (attempt_id,status,attempts,due_at,lease_until,last_code,updated_gmt) VALUES (%d,'manual_intervention',6,0,0,'exhausted',%s)",
+		$attempt['id'], gmdate( 'Y-m-d H:i:s' ) ) );
+	qa_payment_check( 'idle' === \CasaEventos\Commerce\run_payment_recovery( $gateway, time() + 61 ),
+		'exhausted attempt is not queried automatically' );
+	$late = qa_payment_result( \CasaEventos\Commerce\reconcile_payment_attempt( $event_id, $attempt_key, $gateway ),
+		'late verified result remains manually reconcilable' );
+	qa_payment_check( 'approved' === $late['status'] && 'paid' === \CasaEventos\Commerce\reservation_by_id( $event_id, $reservation_id )->status
+		&& wc_get_order( $order_id )->get_date_paid(), 'manual verified approval settles held purchase' );
+	qa_payment_check( 'repaired' === \CasaEventos\Commerce\run_payment_recovery( $gateway, time() + 62 ),
+		'late verified settlement repairs manual operational status' );
+	$job = $wpdb->get_row( $wpdb->prepare( 'SELECT status,last_code FROM ' . \CasaEventos\Commerce\payment_recovery_table()
+		. ' WHERE attempt_id = %d', $attempt['id'] ) );
+	qa_payment_check( 'settled' === $job->status && 'approved' === $job->last_code,
+		'late result no longer appears as unresolved manual intervention' );
 	echo "Observed ARS 200.00 base + ARS 30.00 fee = ARS 230.00; amount_minor 23000; reference $reference\n";
 	echo "WordPress/WooCommerce real payment fixture suite passed.\n";
 } catch ( Throwable $error ) { fwrite( STDERR, 'FAIL payment fixture: ' . $error->getMessage() . "\n" ); exit( 1 ); }

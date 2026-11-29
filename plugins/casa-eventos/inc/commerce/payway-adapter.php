@@ -13,6 +13,11 @@ interface Payway_Query_Transport {
 	public function lookup( $site_transaction_id );
 }
 
+const PAYWAY_LOOKUP_ERROR_CODES = array( 'timeout', 'connection', 'not_found', 'ambiguous',
+	'pagination_limit', 'invalid_pagination', 'invalid_response', 'identity_mismatch',
+	'http_404', 'server_error', 'rate_limited', 'unauthorized', 'forbidden', 'redirect',
+	'invalid_json', 'http_error', 'invalid_url', 'invalid_reference', 'invalid_configuration', 'invalid_id' );
+
 /** No endpoints, credentials, payment submission, or refund dispatch live in this adapter. */
 final class Payway_Gateway implements Trusted_Payment_Gateway {
 	private $merchant_id;
@@ -30,6 +35,12 @@ final class Payway_Gateway implements Trusted_Payment_Gateway {
 	}
 
 	public function identity() { return array( 'merchant_id' => $this->merchant_id, 'site_id' => $this->site_id ); }
+	/** Fixed transport codes only; never expose the raw response or exception message. */
+	public function last_lookup_error_code() {
+		try { $code = method_exists( $this->transport, 'last_error_code' ) ? $this->transport->last_error_code() : null; }
+		catch ( \Throwable $exception ) { return null; }
+		return in_array( $code, PAYWAY_LOOKUP_ERROR_CODES, true ) ? $code : null;
+	}
 	public function initiate( array $attempt, array $payment_method ) { throw new \LogicException( 'Payway submission is unavailable.' ); }
 	public function query( array $attempt ) { throw new \LogicException( 'Use trusted Payway verification.' ); }
 	public function refund( array $request ) { throw new \LogicException( 'Payway refund dispatch is unavailable.' ); }

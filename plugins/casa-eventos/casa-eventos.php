@@ -83,6 +83,7 @@ register_activation_hook( __FILE__, 'casa_eventos_activate' );
  * /evento/ rewrite rules. Events, categories, settings and users are kept.
  */
 function casa_eventos_deactivate() {
+	wp_clear_scheduled_hook( CasaEventos\Commerce\PAYMENT_RECOVERY_HOOK );
 	CasaEventos\Core\deactivate_roles();
 	unregister_post_type( CasaEventos\Core\POST_TYPE );
 	flush_rewrite_rules();

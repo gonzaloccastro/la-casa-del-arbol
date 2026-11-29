@@ -90,16 +90,20 @@ function payment_recovery_repair_terminal( $now ) {
 	global $wpdb;
 	$table = payment_recovery_table();
 	$attempts = payment_attempts_table();
-	$row = $wpdb->get_row( $wpdb->prepare( "SELECT r.attempt_id,r.lease_until,a.status FROM $table r
-		JOIN $attempts a ON a.id = r.attempt_id WHERE r.status = 'running' AND r.lease_until <= %d
-		AND a.status IN ('approved','declined','manual_resolution') ORDER BY r.attempt_id LIMIT 1", $now ) );
+	$row = $wpdb->get_row( $wpdb->prepare( "SELECT r.attempt_id,r.status AS recovery_status,r.lease_until,a.status FROM $table r
+		JOIN $attempts a ON a.id = r.attempt_id WHERE r.status IN ('running','pending','manual_intervention')
+		AND r.lease_until <= %d AND ((a.status IN ('approved','declined') AND r.status <> 'settled')
+		OR (a.status = 'manual_resolution' AND r.status <> 'manual_intervention'))
+		ORDER BY r.attempt_id LIMIT 1", $now ) );
 	if ( $wpdb->last_error || ! $row ) { return false; }
 	$manual = 'manual_resolution' === $row->status;
 	$target = $manual ? 'manual_intervention' : 'settled';
 	$code = $manual ? 'payment_manual' : $row->status;
 	return 1 === $wpdb->query( $wpdb->prepare( "UPDATE $table SET status = %s, due_at = 0, lease_until = 0,
-		last_code = %s, updated_gmt = %s WHERE attempt_id = %d AND status = 'running' AND lease_until = %d",
-		$target, $code, gmdate( 'Y-m-d H:i:s', $now ), (int) $row->attempt_id, (int) $row->lease_until ) );
+		last_code = %s, updated_gmt = %s WHERE attempt_id = %d AND status = %s AND lease_until = %d
+		AND EXISTS (SELECT 1 FROM $attempts a WHERE a.id = $table.attempt_id AND a.status = %s)",
+		$target, $code, gmdate( 'Y-m-d H:i:s', $now ), (int) $row->attempt_id,
+		$row->recovery_status, (int) $row->lease_until, $row->status ) );
 }
 
 /** Atomic claim prevents two PHP workers from querying or settling the same attempt. */
@@ -128,7 +132,9 @@ function payment_recovery_finish( $id, $lease, $status, $due, $code, $now ) {
 	if ( ! in_array( $status, array( 'pending', 'settled', 'manual_intervention' ), true ) ) { return false; }
 	$allowed = array( 'approved', 'declined', 'unknown', 'payment_uncertain', 'payment_evidence',
 		'payment_mismatch', 'payment_manual', 'payment_schema', 'payment_ledger', 'busy', 'exception', 'exhausted' );
-	if ( ! in_array( $code, $allowed, true ) ) { $code = 'exception'; }
+	if ( ! in_array( $code, $allowed, true )
+		&& ! ( is_string( $code ) && str_starts_with( $code, 'provider_' )
+			&& in_array( substr( $code, 9 ), PAYWAY_LOOKUP_ERROR_CODES, true ) ) ) { $code = 'exception'; }
 	$table = payment_recovery_table();
 	return 1 === $wpdb->query( $wpdb->prepare(
 		"UPDATE $table SET status = %s, due_at = %d, lease_until = 0, last_code = %s, updated_gmt = %s
@@ -179,6 +185,10 @@ function run_payment_recovery( $gateway = null, $now = null ) {
 	$current = payment_attempt_row( (string) $row->attempt_key );
 	$code = is_wp_error( $result ) ? $result->get_error_code() : ( $result['status'] ?? 'exception' );
 	if ( is_string( $code ) && str_starts_with( $code, 'casa_tickets_' ) ) { $code = substr( $code, 13 ); }
+	if ( 'payment_evidence' === $code && $gateway instanceof Payway_Gateway ) {
+		$provider_code = $gateway->last_lookup_error_code();
+		if ( $provider_code ) { $code = 'provider_' . $provider_code; }
+	}
 	if ( ! is_wp_error( $current ) && $current && in_array( $current->status, array( 'approved', 'declined' ), true ) ) {
 		payment_recovery_finish( (int) $row->id, $lease, 'settled', 0, $current->status, $now );
 		return 'settled';
