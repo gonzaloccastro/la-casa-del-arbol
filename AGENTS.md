@@ -26,13 +26,21 @@ Inspeccionar la implementación antes de editar. Mantener el scope mínimo y res
 - **Un writer por working tree.** Reviewers pueden inspeccionar el mismo árbol, identificando la revisión concreta y cualquier cambio durante el review.
 - Para writers en paralelo, usar branches/worktrees separados con tasks y scopes definidos. Su creación debe estar autorizada; no hacerla cuando el task la prohíba. Coordinar integración y conflictos antes de combinar cambios.
 
+## Desarrollo autónomo de scopes aprobados
+
+Para un task writer con scope aprobado, Codex puede inspeccionar arquitectura y documentación pertinente, elegir detalles convencionales y reversibles, implementar el scope completo, añadir y ejecutar tests apropiados, revisar seguridad y corrección de sus cambios, corregir defectos hallados y repetir los checks hasta aprobarlos o informar un bloqueo real. No interrumpir el trabajo para pedir aprobación por decisiones menores dentro del scope y los contratos vigentes.
+
+Esta política autoriza el commit de cambios verificados en una rama feature, sujeto al diff, scope y validaciones del gate siguiente. No autoriza iniciar fases o ampliar el scope, ni modifica los límites de tareas read-only. Nunca debilitar tests para obtener un resultado favorable ni ocultar errores o defectos financieros pendientes.
+
+Push, merge y transacciones financieras reales o sandbox requieren aprobación explícita de la operación concreta. Esta política no autoriza despliegues ni acceso a datos de producción, acceso a instalaciones existentes de LocalWP o sus bases de datos, ni habilitar checkout público o pagos. No incorporar cambios ajenos al task.
+
 ## Gates explícitos
 
 La autorización de edición local no autoriza estas operaciones:
 
 | Operación | Gate |
 |---|---|
-| Commit | Autorización explícita del task, diff revisado, scope comprobado y validaciones requeridas aprobadas. |
+| Commit | Autorización explícita del task o autorización permanente de desarrollo autónomo para un scope writer aprobado en rama feature; diff revisado, scope comprobado y validaciones requeridas aprobadas. |
 | Push | Autorización explícita, destino/branch identificados y commits a enviar revisados. |
 | PR | Autorización explícita para crear/publicar el PR, base/head definidos y paquete de review disponible. |
 | Deploy | Autorización explícita de entorno y release; seguir `docs/deployment.md`, checks, confirmaciones y rollback. |
