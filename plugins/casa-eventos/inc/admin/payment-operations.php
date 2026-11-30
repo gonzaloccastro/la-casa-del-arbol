@@ -3,6 +3,7 @@
 namespace CasaEventos\Admin;
 
 use CasaEventos\Commerce as C;
+use CasaEventos\Core;
 
 if ( ! defined( 'ABSPATH' ) ) { exit; }
 
@@ -73,7 +74,7 @@ function payment_operations_relation( $row ) {
 	$reservation = $wpdb->get_row( $wpdb->prepare( 'SELECT id,event_id,order_id,status,expires_at FROM '
 		. C\reservation_table() . ' WHERE id = %d AND event_id = %d LIMIT 1', (int) $row->reservation_id, (int) $row->event_id ) );
 	$tickets = (int) $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . C\tickets_table()
-		. " WHERE reservation_id = %d AND order_id = %d AND status = 'issued'", (int) $row->reservation_id, (int) $row->order_id ) );
+		. " WHERE reservation_id = %d AND order_id = %d AND status IN ('issued','cancelled')", (int) $row->reservation_id, (int) $row->order_id ) );
 	$order = function_exists( 'wc_get_order' ) ? wc_get_order( (int) $row->order_id ) : false;
 	return array( $wpdb->last_error ? null : $reservation, $wpdb->last_error ? 0 : $tickets, $order );
 }
@@ -112,6 +113,13 @@ function payment_operations_amount( $row ) {
 }
 
 function payment_operations_state( $row ) {
+	$event = Core\Event::get( (int) $row->event_id );
+	if ( $event && $event->is_cancelled() ) {
+		if ( 'approved' === $row->status ) { return 'Evento cancelado; pago aprobado, revisar reembolso'; }
+		if ( in_array( $row->status, array( 'unknown', 'reconciliation_required', 'manual_resolution' ), true ) ) {
+			return 'Evento cancelado; resultado financiero sin resolver';
+		}
+	}
 	if ( 'manual_resolution' === $row->status || 'manual_intervention' === $row->recovery_status ) { return 'Intervención manual requerida'; }
 	if ( 'unknown' === $row->status || 'reconciliation_required' === $row->status ) { return 'Resultado incierto; cupo retenido'; }
 	return 'approved' === $row->status ? 'Pago aprobado' : ( 'declined' === $row->status ? 'Pago rechazado' : 'Preparado' );
@@ -161,6 +169,10 @@ function payment_operations_render_detail( $id ) {
 	if ( ! $row ) { echo '<p>No se encontró el intento.</p>'; return; }
 	list( $reservation, $tickets, $order ) = payment_operations_relation( $row );
 	$related = $reservation && (int) $reservation->order_id === (int) $row->order_id;
+	$event = Core\Event::get( (int) $row->event_id );
+	if ( $event && $event->is_cancelled() ) {
+		echo '<div class="notice notice-warning"><p>Evento cancelado: ninguna entrada habilita el ingreso. El reembolso total es el default comercial V1. Verificá el resultado financiero y cualquier reembolso externo antes de registrarlo. Comunicá la cancelación al comprador con el estado real de su pago; no prometas un reembolso aún no confirmado.</p></div>';
+	}
 	echo '<h2>Intento #' . payment_operations_text( $row->id ) . '</h2><table class="widefat striped"><tbody>';
 	$fields = array( 'Estado del intento' => $row->status, 'Estado operativo' => payment_operations_state( $row ),
 		'Recuperación' => $row->recovery_status ?: 'Sin registro', 'Reintentos' => (int) $row->recovery_attempts,
@@ -170,7 +182,7 @@ function payment_operations_render_detail( $id ) {
 		'Reserva' => $row->reservation_id, 'Estado de reserva / cupo' => payment_operations_capacity( $reservation, $related ),
 		'Pedido' => $row->order_id, 'Estado del pedido' => $order ? $order->get_status() : 'No disponible',
 		'Total del pedido' => $order ? $order->get_total() . ' ' . $order->get_currency() : 'No disponible',
-		'Entradas emitidas' => $tickets, 'Creado (UTC)' => $row->created_gmt, 'Actualizado (UTC)' => $row->updated_gmt );
+		'Entradas sin reembolso verificado' => $tickets, 'Creado (UTC)' => $row->created_gmt, 'Actualizado (UTC)' => $row->updated_gmt );
 	foreach ( $fields as $label => $value ) { echo '<tr><th scope="row">' . payment_operations_text( $label ) . '</th><td>' . payment_operations_text( $value ) . '</td></tr>'; }
 	echo '</tbody></table>';
 	if ( $order && method_exists( $order, 'get_edit_order_url' ) ) {

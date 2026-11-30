@@ -62,6 +62,8 @@ function export_ticket_codes( $order_id, $event_id ) {
 
 function export_order_rows( $order, $event_id ) {
 	if ( ! $order || 'lcda-ticket' !== $order->get_created_via() || (int) $order->get_meta( '_lcda_ticket_event_id' ) !== $event_id ) { return array(); }
+	$event = \CasaEventos\Core\Event::get( (int) $event_id );
+	$cancelled = ! $event || $event->is_cancelled();
 	$codes = export_ticket_codes( $order->get_id(), $event_id );
 	$paid = $order->is_paid() && $order->get_date_paid() && in_array( $order->get_status(), array( 'processing', 'completed' ), true );
 	$date = $order->get_date_created();
@@ -80,14 +82,22 @@ function export_order_rows( $order, $event_id ) {
 			: ( count( $issued ) === $quantity ? 'Emitidas' : ( $issued ? 'Emisión parcial' : 'Pendiente de emisión' ) );
 		$unit_price = (string) $item->get_meta( '_lcda_ticket_unit_price' );
 		$revoked = 0;
+		$cancelled_units = 0;
 		foreach ( $line_codes as $unit => $record ) {
 			if ( $unit <= $quantity && 'revoked' === $record['status'] ) { ++$revoked; }
+			if ( $unit <= $quantity && 'cancelled' === $record['status'] ) { ++$cancelled_units; }
 		}
 		if ( $revoked ) { $state = $issued ? 'Reembolso parcial: ' . $revoked . ' invalidada(s)' : 'Reembolsada'; }
+		if ( $cancelled_units ) { $state = 'Entradas invalidadas por cancelación; verificar reembolso'; }
+		if ( $cancelled ) {
+			$state = $revoked === $quantity ? 'Reembolsada; evento cancelado'
+				: ( ! $paid ? 'Evento cancelado: sin derecho de ingreso; revisar pago'
+					: 'Evento cancelado: sin derecho de ingreso; revisar reembolso' );
+		}
 		$rows[] = array( $order->get_id(), $created, $order->get_billing_first_name(), $order->get_billing_last_name(),
 			$order->get_billing_email(), $order->get_billing_phone(), $item->get_name(), $quantity - $revoked,
 			is_numeric( $unit_price ) ? $unit_price : '', $item->get_total(), $order->get_total(), $order->get_currency(),
-			wc_get_order_status_name( $order->get_status() ), implode( ', ', $issued ), $state, '' );
+			wc_get_order_status_name( $order->get_status() ), $cancelled ? '' : implode( ', ', $issued ), $state, '' );
 	}
 	return $rows;
 }

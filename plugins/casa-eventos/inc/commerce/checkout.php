@@ -209,6 +209,8 @@ function submit_guest_checkout( $event_id, $reservation_id, $request_key, $secre
 		$row = reservation_owner_row( $event_id, $reservation_id, $request_key );
 		if ( is_wp_error( $row ) ) { return $row; }
 		if ( ! hash_equals( (string) $row->session_hash, $session_hash ) ) { return error( 'owner', 'La sesion no corresponde a la reserva.' ); }
+		$event = Core\Event::get( $event_id );
+		if ( ! $event || $event->is_cancelled() ) { return error( 'closed', 'El evento fue cancelado.' ); }
 		$key = checkout_order_key( $event_id, $reservation_id );
 		$order_id = wc_get_order_id_by_order_key( $key );
 		$order = $order_id ? wc_get_order( $order_id ) : null;

@@ -180,6 +180,27 @@ function render_operational_form( array $snapshot, $result = null, array $reques
 	echo '</div></form>';
 	if ( $id ) {
 		echo '<section><h2>' . esc_html__( 'Acciones sobre el evento guardado', 'casa-eventos' ) . '</h2><p>' . esc_html__( 'Guardá primero los cambios del formulario. Estas acciones no guardan cambios editoriales pendientes y no cambian la publicación, salvo Volver a borrador.', 'casa-eventos' ) . '</p>';
+		if ( Core\STATUS_CANCELLED === $snapshot['fields']['status'] && current_user_can( 'manage_options' ) ) {
+			global $wpdb;
+			$counts = $wpdb ? $wpdb->get_results( $wpdb->prepare( 'SELECT status,COUNT(*) AS total FROM ' . \CasaEventos\Commerce\reservation_table()
+				. ' WHERE event_id = %d GROUP BY status', $id ), OBJECT_K ) : null;
+			if ( ! $wpdb || $wpdb->last_error || ! is_array( $counts ) ) {
+				operational_notice( 'warning', __( 'No se pudo verificar el estado de las reservas. Revisá la conciliación antes de comunicar importes.', 'casa-eventos' ) );
+			} else {
+				$paid = isset( $counts['paid'] ) ? (int) $counts['paid']->total : 0;
+				$pending = isset( $counts['payment_pending'] ) ? (int) $counts['payment_pending']->total : 0;
+				$creating = isset( $counts['order_creating'] ) ? (int) $counts['order_creating']->total : 0;
+				operational_notice( 'warning', sprintf( __( 'Cancelado: %d compras pagadas, %d pagos pendientes y %d pedidos en creación requieren revisión. Comunicá la cancelación a compradores desde los pedidos; el reembolso total es el default comercial V1. Verificá cada pago y reembolso externo antes de afirmar una devolución. Las entradas no habilitan ingreso.', 'casa-eventos' ), $paid, $pending, $creating ) );
+			}
+			$issued = $wpdb ? $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . \CasaEventos\Commerce\tickets_table()
+				. " WHERE event_id = %d AND status = 'issued'", $id ) ) : null;
+			if ( ! $wpdb || $wpdb->last_error || null === $issued || (int) $issued > 0 ) {
+				operational_notice( 'error', __( 'La invalidación de entradas no está verificada. Revisá el registro de entradas antes de reactivar o comunicar derechos de ingreso.', 'casa-eventos' ) );
+			}
+			if ( function_exists( __NAMESPACE__ . '\\payment_operations_url' ) ) {
+				echo '<p><a href="' . esc_url( payment_operations_url() ) . '">' . esc_html__( 'Revisar operaciones de pago', 'casa-eventos' ) . '</a></p>';
+			}
+		}
 		if ( Core\STATUS_CANCELLED === $snapshot['fields']['status'] && ! $snapshot['can_reactivate'] ) { operational_notice( 'warning', __( 'Evento cancelado. Solo un administrador puede reactivarlo.', 'casa-eventos' ) ); }
 		foreach ( array_diff_key( $actions, $editorial_actions ) as $intent => $label ) {
 			echo '<form method="post" action="' . esc_url( operational_url( $id ) ) . '" class="casa-operational-action">';

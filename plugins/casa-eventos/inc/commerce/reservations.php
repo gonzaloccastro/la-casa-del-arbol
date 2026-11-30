@@ -522,6 +522,7 @@ add_filter( 'casa_eventos/before_event_metadata', __NAMESPACE__ . '\lock_event_m
 /** Cancelled events release checkout holds; sent or uncertain payments remain retained. */
 function cancel_unsubmitted_reservations( $event_id ) {
 	global $wpdb;
+	$owned_before = ! empty( $GLOBALS['lcda_config_locks'][ $event_id ] );
 	$lock = acquire( $event_id );
 	if ( is_wp_error( $lock ) ) { return $lock; }
 	try {
@@ -529,7 +530,16 @@ function cancel_unsubmitted_reservations( $event_id ) {
 		'UPDATE ' . reservation_table() . " SET status = 'cancelled' WHERE event_id = %d AND status = 'checkout_active' AND IS_USED_LOCK(%s) = CONNECTION_ID()",
 		$event_id, lock_name( $event_id )
 	) );
+	// A prepared attempt was never dispatched. Retain its financial hold for
+	// manual review rather than declaring a rejection without provider evidence.
+	if ( (int) get_option( PAYMENT_ATTEMPT_SCHEMA_OPTION, 0 ) === PAYMENT_ATTEMPT_SCHEMA ) {
+		$attempts_updated = $wpdb->query( $wpdb->prepare( 'UPDATE ' . payment_attempts_table()
+			. " SET status = 'manual_resolution', updated_gmt = %s WHERE event_id = %d AND status = 'prepared' AND IS_USED_LOCK(%s) = CONNECTION_ID()",
+			gmdate( 'Y-m-d H:i:s' ), $event_id, lock_name( $event_id ) ) );
+		if ( false === $attempts_updated ) { return error( 'uncertain', 'Los intentos requieren conciliacion.' ); }
+	}
 	return false === $updated ? error( 'uncertain', 'La cancelacion requiere conciliacion.' ) : $updated;
 	} catch ( \Throwable $exception ) { return error( 'uncertain', 'La cancelacion requiere conciliacion.' ); }
+	finally { if ( ! $owned_before ) { release( $event_id ); } }
 }
 add_action( 'casa_eventos/event_cancelled', __NAMESPACE__ . '\cancel_unsubmitted_reservations' );

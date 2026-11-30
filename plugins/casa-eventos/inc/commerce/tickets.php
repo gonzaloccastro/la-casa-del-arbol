@@ -1,6 +1,7 @@
 <?php
 /** T5 ticket records and retryable confirmation delivery. */
 namespace CasaEventos\Commerce;
+use CasaEventos\Core;
 if ( ! defined( 'ABSPATH' ) ) { exit; }
 
 const TICKET_SCHEMA = 1;
@@ -15,6 +16,13 @@ function schedule_ticket_mail( $order_id, $timestamp ) {
 function clear_ticket_mail_schedule( $order_id ) {
 	if ( function_exists( 'wp_clear_scheduled_hook' ) ) { wp_clear_scheduled_hook( TICKET_EMAIL_HOOK, array( (int) $order_id ) ); }
 }
+
+/** The dedicated ticket outbox owns buyer confirmation wording. */
+function ticket_woo_confirmation_enabled( $enabled, $order ) {
+	return $order && 'lcda-ticket' === $order->get_created_via() ? false : $enabled;
+}
+add_filter( 'woocommerce_email_enabled_customer_processing_order', __NAMESPACE__ . '\\ticket_woo_confirmation_enabled', PHP_INT_MAX, 2 );
+add_filter( 'woocommerce_email_enabled_customer_completed_order', __NAMESPACE__ . '\\ticket_woo_confirmation_enabled', PHP_INT_MAX, 2 );
 
 function install_ticket_tables() {
 	global $wpdb;
@@ -114,6 +122,15 @@ function paid_ticket_source( $order_id ) {
 
 /** Insert missing order units idempotently; line/unit unique keys repair partial writes. */
 function issue_paid_reservation_tickets( $event_id, $reservation_id, $order_id, $payment_hash = '' ) {
+	$event_id = (int) $event_id;
+	$owned_before = ! empty( $GLOBALS['lcda_config_locks'][ $event_id ] );
+	$lock = acquire( $event_id );
+	if ( is_wp_error( $lock ) ) { return $lock; }
+	try { return issue_paid_reservation_tickets_locked( $event_id, $reservation_id, $order_id, $payment_hash ); }
+	finally { if ( ! $owned_before ) { release( $event_id ); } }
+}
+
+function issue_paid_reservation_tickets_locked( $event_id, $reservation_id, $order_id, $payment_hash ) {
 	global $wpdb;
 	$source = paid_ticket_source( $order_id );
 	if ( is_wp_error( $source ) ) { return $source; }
@@ -123,20 +140,34 @@ function issue_paid_reservation_tickets( $event_id, $reservation_id, $order_id, 
 	}
 	$now = gmdate( 'Y-m-d H:i:s' );
 	$table = tickets_table();
+	$event = Core\Event::get( (int) $event_id );
+	$cancelled = ! $event || $event->is_cancelled();
+	$initial_status = $cancelled ? 'cancelled' : 'issued';
+	$new_rows = 0;
 	foreach ( $source['items'] as $item ) {
 		$type_id = (int) $item->get_variation_id();
 		for ( $unit = 1; $unit <= (int) $item->get_quantity(); ++$unit ) {
 			$code = ticket_identifier();
 			$inserted = $wpdb->query( $wpdb->prepare(
-				"INSERT IGNORE INTO $table (ticket_code,order_id,reservation_id,event_id,ticket_type_id,purchaser_id,order_item_id,unit_number,status,created_gmt) VALUES (%s,%d,%d,%d,%d,%d,%d,%d,'issued',%s)",
-				$code, (int) $order_id, (int) $reservation_id, (int) $event_id, $type_id, (int) $source['order']->get_customer_id(), (int) $item->get_id(), $unit, $now
+				"INSERT IGNORE INTO $table (ticket_code,order_id,reservation_id,event_id,ticket_type_id,purchaser_id,order_item_id,unit_number,status,created_gmt) VALUES (%s,%d,%d,%d,%d,%d,%d,%d,%s,%s)",
+				$code, (int) $order_id, (int) $reservation_id, (int) $event_id, $type_id, (int) $source['order']->get_customer_id(), (int) $item->get_id(), $unit, $initial_status, $now
 			) );
 			if ( false === $inserted ) { return error( 'ticket_write', 'La emision de entradas requiere reintento.' ); }
+			$new_rows += (int) $inserted;
 		}
 	}
 	$rows = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM $table WHERE order_id = %d ORDER BY ticket_type_id,id", $order_id ) );
 	$expected_count = array_sum( array_map( 'intval', json_decode( (string) $source['row']->quantities, true ) ) );
 	if ( ! is_array( $rows ) || count( $rows ) !== $expected_count ) { return error( 'ticket_write', 'La emision de entradas requiere conciliacion.' ); }
+	// Keep the paid units for audit and evidence-backed refunds. A cancelled event
+	// cannot deliver admission, even if payment settled after cancellation.
+	if ( $cancelled ) {
+		$invalidated = $wpdb->query( $wpdb->prepare( "UPDATE $table SET status = 'cancelled' WHERE order_id = %d AND event_id = %d AND status = 'issued' AND IS_USED_LOCK(%s) = CONNECTION_ID()",
+			$order_id, $event_id, lock_name( $event_id ) ) );
+		if ( false === $invalidated ) { return error( 'ticket_write', 'La invalidacion requiere conciliacion.' ); }
+		return array( 'order_id' => (int) $order_id, 'reservation_id' => (int) $reservation_id,
+			'count' => count( $rows ), 'replayed' => 0 === $new_rows, 'admission' => false );
+	}
 	$mail = ticket_mail_table();
 	$queued = $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO $mail (order_id,event_id,status,attempts,next_attempt,lease_until,last_error,updated_gmt) VALUES (%d,%d,'pending',0,%d,0,'',%s)", $order_id, $event_id, time(), $now ) );
 	if ( false === $queued ) { return error( 'ticket_mail_queue', 'La confirmacion requiere reintento.' ); }
@@ -175,12 +206,26 @@ function ticket_records_for_order( $order_id ) {
 		return error( 'ticket_forbidden', 'No tenes permiso para consultar estas entradas.' );
 	}
 	global $wpdb;
-	return $wpdb->get_results( $wpdb->prepare( 'SELECT ticket_code,event_id,ticket_type_id,status,created_gmt FROM ' . tickets_table() . ' WHERE order_id = %d ORDER BY id', (int) $order_id ), ARRAY_A );
+	$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT ticket_code,event_id,ticket_type_id,status,created_gmt FROM ' . tickets_table() . ' WHERE order_id = %d ORDER BY id', (int) $order_id ), ARRAY_A );
+	if ( ! is_array( $rows ) ) { return error( 'ticket_ledger', 'No se pueden consultar las entradas.' ); }
+	$event = Core\Event::get( (int) $order->get_meta( '_lcda_ticket_event_id' ) );
+	if ( ! $event || $event->is_cancelled() ) {
+		foreach ( $rows as &$row ) {
+			$row['ticket_code'] = '';
+			if ( 'revoked' !== $row['status'] ) { $row['status'] = 'cancelled_event'; }
+		}
+		unset( $row );
+	}
+	foreach ( $rows as &$row ) { if ( 'cancelled' === $row['status'] ) { $row['ticket_code'] = ''; } }
+	unset( $row );
+	return $rows;
 }
 
 function ticket_confirmation_data( $order_id ) {
 	$source = paid_ticket_source( $order_id );
 	if ( is_wp_error( $source ) ) { return $source; }
+	$live_event = Core\Event::get( (int) $source['event_id'] );
+	if ( ! $live_event || $live_event->is_cancelled() ) { return error( 'ticket_cancelled', 'El evento fue cancelado; la compra requiere seguimiento.' ); }
 	$event = $source['order']->get_meta( '_lcda_ticket_event_snapshot' );
 	if ( ! is_array( $event ) || empty( $event['title'] ) || empty( $event['start_local'] ) ) { return error( 'ticket_event', 'Faltan datos del evento para la confirmacion.' ); }
 	global $wpdb;
@@ -208,6 +253,17 @@ function ticket_confirmation_html( $data ) {
 
 /** Send one queued confirmation; failure changes only the outbox, never ticket rows. */
 function send_ticket_confirmation_email( $order_id ) {
+	$order = wc_get_order( (int) $order_id );
+	$event_id = $order ? (int) $order->get_meta( '_lcda_ticket_event_id' ) : 0;
+	if ( ! $event_id ) { return error( 'ticket_mail', 'El pedido requiere revision.' ); }
+	$owned_before = ! empty( $GLOBALS['lcda_config_locks'][ $event_id ] );
+	$lock = acquire( $event_id );
+	if ( is_wp_error( $lock ) ) { return $lock; }
+	try { return send_ticket_confirmation_email_locked( $order_id ); }
+	finally { if ( ! $owned_before ) { release( $event_id ); } }
+}
+
+function send_ticket_confirmation_email_locked( $order_id ) {
 	global $wpdb;
 	$order_id = integer_value( $order_id, 1 );
 	if ( null === $order_id || (int) get_option( TICKET_SCHEMA_OPTION, 0 ) !== TICKET_SCHEMA ) { return error( 'ticket_mail', 'La confirmacion no esta disponible.' ); }
@@ -244,4 +300,31 @@ function send_ticket_confirmation_email( $order_id ) {
 	schedule_ticket_mail( $order_id, $now + $delay );
 	return error( 'ticket_mail_failed', 'No se pudo enviar la confirmacion; quedo para reintento.' );
 }
+
+/** Stop queued admission mail on cancellation; sent mail remains audit evidence. */
+function cancel_ticket_confirmation_mail( $event_id ) {
+	$owned_before = ! empty( $GLOBALS['lcda_config_locks'][ $event_id ] );
+	$lock = acquire( $event_id );
+	if ( is_wp_error( $lock ) ) { return $lock; }
+	try { return cancel_ticket_confirmation_mail_locked( $event_id ); }
+	finally { if ( ! $owned_before ) { release( $event_id ); } }
+}
+
+function cancel_ticket_confirmation_mail_locked( $event_id ) {
+	global $wpdb;
+	if ( (int) get_option( TICKET_SCHEMA_OPTION, 0 ) !== TICKET_SCHEMA ) { return; }
+	$invalidated = $wpdb->query( $wpdb->prepare( "UPDATE " . tickets_table() . " SET status = 'cancelled' WHERE event_id = %d AND status = 'issued' AND IS_USED_LOCK(%s) = CONNECTION_ID()",
+		$event_id, lock_name( $event_id ) ) );
+	if ( false === $invalidated ) { return error( 'ticket_write', 'La invalidacion requiere conciliacion.' ); }
+	$table = ticket_mail_table();
+	$rows = $wpdb->get_col( $wpdb->prepare( "SELECT order_id FROM $table WHERE event_id = %d AND status IN ('pending','retry')", $event_id ) );
+	if ( ! is_array( $rows ) ) { return error( 'ticket_mail', 'La confirmacion requiere conciliacion.' ); }
+	$blocked = $wpdb->query( $wpdb->prepare( "UPDATE $table SET status = 'blocked', last_error = 'event_cancelled', lease_until = 0, updated_gmt = %s WHERE event_id = %d AND status IN ('pending','retry')",
+		gmdate( 'Y-m-d H:i:s' ), $event_id ) );
+	if ( false === $blocked ) { return error( 'ticket_mail', 'La confirmacion requiere conciliacion.' ); }
+	foreach ( $rows as $order_id ) { clear_ticket_mail_schedule( (int) $order_id ); }
+}
+add_action( 'casa_eventos/event_cancelled', __NAMESPACE__ . '\\cancel_ticket_confirmation_mail', 10, 1 );
+// Reactivation never restores admission for purchases made before cancellation.
+add_action( 'casa_eventos/event_reactivated', __NAMESPACE__ . '\\cancel_ticket_confirmation_mail', 10, 1 );
 add_action( TICKET_EMAIL_HOOK, __NAMESPACE__ . '\\send_ticket_confirmation_email', 10, 1 );

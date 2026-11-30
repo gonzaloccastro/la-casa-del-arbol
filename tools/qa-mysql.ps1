@@ -5,7 +5,7 @@ Runs SQL integration tests in a new, execution-owned MySQL 8.4 instance.
 param(
     [string]$PhpPath = "$env:APPDATA\Local\lightning-services\php-8.2.29+0\bin\win64\php.exe",
     [string]$MySqlDPath = "$env:APPDATA\Local\lightning-services\mysql-8.4.0+2\bin\win64\bin\mysqld.exe",
-    [ValidateSet('Sql', 'WpWoo', 'WpWooPayment', 'WpWooPaymentRace', 'WpWooPaymentHttp', 'WpWooPaymentAdmin')]
+    [ValidateSet('Sql', 'WpWoo', 'WpWooPayment', 'WpWooPaymentRace', 'WpWooPaymentHttp', 'WpWooPaymentAdmin', 'WpWooCancellation')]
     [string]$Suite = 'Sql',
     [ValidateSet('Legacy', 'Hpos')]
     [string]$OrderStorage = 'Legacy',
@@ -106,7 +106,7 @@ try {
     $wpPhpArgs = @('-d', "extension_dir=$extensionDir", '-d', 'extension=mysqli', '-d', 'extension=zip',
         '-d', 'extension=curl', '-d', 'extension=mbstring', '-d', 'extension=openssl',
         '-d', 'extension=gd', '-d', 'extension=intl', '-d', 'extension=fileinfo')
-    if ($Suite -in @('WpWoo', 'WpWooPayment', 'WpWooPaymentRace', 'WpWooPaymentHttp', 'WpWooPaymentAdmin')) {
+    if ($Suite -in @('WpWoo', 'WpWooPayment', 'WpWooPaymentRace', 'WpWooPaymentHttp', 'WpWooPaymentAdmin', 'WpWooCancellation')) {
         if ($Fault -ne 'None') { throw 'Lifecycle faults are only supported by the SQL suite.' }
         if (-not $ArtifactDir) { $ArtifactDir = Join-Path (Split-Path -Parent $repo) 'lcda-qa-artifacts' }
         $env:LCDA_QA_ARTIFACT_DIR = [IO.Path]::GetFullPath($ArtifactDir)
@@ -216,12 +216,12 @@ try {
         $preserve = $true
         Write-Host 'FAULT UncertainProcess: server identity marked uncertain'
     } else {
-        if ($Suite -in @('WpWoo', 'WpWooPayment', 'WpWooPaymentRace', 'WpWooPaymentHttp', 'WpWooPaymentAdmin')) {
+        if ($Suite -in @('WpWoo', 'WpWooPayment', 'WpWooPaymentRace', 'WpWooPaymentHttp', 'WpWooPaymentAdmin', 'WpWooCancellation')) {
             $extract = Invoke-TrackedPhp -Executable $PhpPath -Arguments ($wpPhpArgs + @($gateScript, $preparer, 'extract')) -WorkingDirectory $root -TimeoutSeconds $PhpTimeoutSeconds -Label 'Archive extraction' -GateScriptIndex $wpPhpArgs.Count
             if ($extract.ExitCode -ne 0) { throw 'Verified archive extraction failed.' }
             $setup = Join-Path $repo 'tests\integration\wp-woo\setup.php'
-            $wpRunner = Join-Path $repo $(if ($Suite -eq 'WpWooPayment') { 'tests\integration\wp-woo\payment-fixtures.php' } elseif ($Suite -eq 'WpWooPaymentRace') { 'tests\integration\wp-woo\payment-concurrency.php' } elseif ($Suite -eq 'WpWooPaymentHttp') { 'tests\integration\wp-woo\payment-http.php' } elseif ($Suite -eq 'WpWooPaymentAdmin') { 'tests\integration\wp-woo\payment-admin.php' } else { 'tests\integration\wp-woo\run.php' })
-            if ($Suite -in @('WpWooPayment', 'WpWooPaymentRace', 'WpWooPaymentHttp', 'WpWooPaymentAdmin')) { $env:LCDA_QA_ORDER_STORAGE = $OrderStorage }
+            $wpRunner = Join-Path $repo $(if ($Suite -eq 'WpWooPayment') { 'tests\integration\wp-woo\payment-fixtures.php' } elseif ($Suite -eq 'WpWooPaymentRace') { 'tests\integration\wp-woo\payment-concurrency.php' } elseif ($Suite -eq 'WpWooPaymentHttp') { 'tests\integration\wp-woo\payment-http.php' } elseif ($Suite -eq 'WpWooPaymentAdmin') { 'tests\integration\wp-woo\payment-admin.php' } elseif ($Suite -eq 'WpWooCancellation') { 'tests\integration\wp-woo\cancellation.php' } else { 'tests\integration\wp-woo\run.php' })
+            if ($Suite -in @('WpWooPayment', 'WpWooPaymentRace', 'WpWooPaymentHttp', 'WpWooPaymentAdmin', 'WpWooCancellation')) { $env:LCDA_QA_ORDER_STORAGE = $OrderStorage }
             foreach ($phase in @('config', 'install', 'activate')) {
                 $setupResult = Invoke-TrackedPhp -Executable $PhpPath -Arguments ($wpPhpArgs + @($gateScript, $setup, $phase)) -WorkingDirectory $root -TimeoutSeconds $PhpTimeoutSeconds -Label "WordPress $phase" -GateScriptIndex $wpPhpArgs.Count
                 if ($setupResult.ExitCode -ne 0) { throw "WordPress $phase failed." }

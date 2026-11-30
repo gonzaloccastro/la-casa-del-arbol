@@ -1,6 +1,7 @@
 <?php
 /** T4-B2.1: server-side verification and retryable settlement of one persisted attempt. */
 namespace CasaEventos\Commerce;
+use CasaEventos\Core;
 if ( ! defined( 'ABSPATH' ) ) { exit; }
 
 /** An adapter must authenticate its own server-to-server query and bind identity to this site. */
@@ -109,6 +110,8 @@ function reconcile_payment_attempt( $event_id, $attempt_key, Trusted_Payment_Gat
 		}
 		$evidence_key = hash( 'sha256', wp_json_encode( array( $evidence['merchant_id'], $evidence['site_id'], $attempt->merchant_reference, $evidence['transaction_id'] ) ) );
 		if ( 'approved' === $evidence['status'] ) {
+			$event = Core\Event::get( $event_id );
+			$cancelled = ! $event || $event->is_cancelled();
 			$already_paid = (bool) $order->get_date_paid();
 			if ( $already_paid ? ( ! in_array( $order->get_status(), array( 'processing', 'completed' ), true )
 				|| ! hash_equals( (string) $order->get_transaction_id(), $evidence['transaction_id'] ) )
@@ -124,6 +127,9 @@ function reconcile_payment_attempt( $event_id, $attempt_key, Trusted_Payment_Gat
 			}
 			$tickets = issue_paid_reservation_tickets( $event_id, $reservation->id, $order->get_id(), hash( 'sha256', $evidence_key ) );
 			if ( is_wp_error( $tickets ) ) { return $tickets; }
+			if ( $cancelled && ! $already_paid ) {
+				payment_reconciliation_incident( $attempt, $order, 'paid_cancelled_event_manual_refund_review' );
+			}
 		} else {
 			if ( 'paid' === $reservation->status ) { return error( 'payment_manual', 'Un rechazo no puede revertir un pago.' ); }
 			$result = record_payment_outcome_for_hash( $event_id, $reservation->id, $reservation->request_hash, $attempt_key, 'failed', $evidence_key );
@@ -136,7 +142,8 @@ function reconcile_payment_attempt( $event_id, $attempt_key, Trusted_Payment_Gat
 				$target, gmdate( 'Y-m-d H:i:s' ), (int) $attempt->id, lock_name( $event_id ) ) );
 			if ( 1 !== $updated ) { return error( 'payment_uncertain', 'El intento requiere conciliacion.' ); }
 		}
-		return array( 'status' => $evidence['status'], 'replayed' => ! empty( $result['replayed'] ), 'order_id' => (int) $attempt->order_id );
+		return array( 'status' => $evidence['status'], 'replayed' => ! empty( $result['replayed'] ),
+			'order_id' => (int) $attempt->order_id, 'admission' => ! ( 'approved' === $evidence['status'] && ! empty( $cancelled ) ) );
 	} catch ( \Throwable $exception ) { return error( 'payment_uncertain', 'La conciliacion requiere reintento.' ); }
 	finally { if ( ! $owned_before ) { release( $event_id ); } }
 }

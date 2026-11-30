@@ -48,3 +48,12 @@ powershell.exe -NoProfile -File .\tools\qa-mysql.ps1 -Suite WpWooPaymentAdmin -O
 ```
 
 Each run asserts its Woo storage mode, invokes the production admin registration, renderers and manual action, and checks persisted ledger, reservation, ticket and Woo CRUD records. The provider GET is intercepted with synthetic responses after the run-owned offline guard; no external HTTP or payment POST is sent. A second WordPress/MySQL process pauses inside a manual lookup while automatic recovery attempts to claim the same lease.
+
+Run cancellation safety against both datastores:
+
+```powershell
+powershell.exe -NoProfile -File .\tools\qa-mysql.ps1 -Suite WpWooCancellation -OrderStorage Legacy
+powershell.exe -NoProfile -File .\tools\qa-mysql.ps1 -Suite WpWooCancellation -OrderStorage Hpos
+```
+
+These runs use real Event, reservation, Woo order, ticket, mail and refund ledgers with synthetic verified payment evidence. The independent cancellation worker tests the event lock across two WordPress/MySQL connections. The offline guard blocks outbound HTTP and mail; no payment POST or external refund request is made. For cancelled events, a full refund request is the V1 commercial default and still requires external evidence before completion. The existing T6 technical path can select partial units; this test does not broaden or endorse partial refunds as the cancelled-event policy. The functional Ticketing V1 contract specifies full refunds, while the existing T6 implementation permits partial selections. That discrepancy remains for a separate product decision.

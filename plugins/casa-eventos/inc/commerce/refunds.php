@@ -146,7 +146,7 @@ function refund_selection( $source, $ticket_ids ) {
 		$unit_fee = service_fee_share( $cumulative_base, $unit_minor, $basis_points );
 		$cumulative_base += $unit_minor;
 		if ( ! isset( $ids[ (int) $ticket->id ] ) ) { continue; }
-		if ( 'issued' !== $ticket->status ) { return error( 'refund_tickets', 'Una entrada ya fue invalidada.' ); }
+		if ( ! in_array( $ticket->status, array( 'issued', 'cancelled' ), true ) ) { return error( 'refund_tickets', 'Una entrada ya fue reembolsada.' ); }
 		$line_amounts[ $item->get_id() ] = ( $line_amounts[ $item->get_id() ] ?? 0 ) + $unit_minor;
 		$selected_fee += $unit_fee;
 		$type_id = (int) $ticket->ticket_type_id;
@@ -369,7 +369,7 @@ function confirm_ticket_refund( $order_id, $request_key, $evidence ) {
 		$transaction_started = true;
 		foreach ( $ticket_ids as $ticket_id ) {
 			$changed = $wpdb->query( $wpdb->prepare(
-				"UPDATE " . tickets_table() . " SET status = 'revoked' WHERE id = %d AND order_id = %d AND status = 'issued'",
+				"UPDATE " . tickets_table() . " SET status = 'revoked' WHERE id = %d AND order_id = %d AND status IN ('issued','cancelled')",
 				(int) $ticket_id, $order_id
 			) );
 			if ( 1 !== $changed ) { $wpdb->query( 'ROLLBACK' ); $transaction_started = false; return error( 'refund_uncertain', 'La invalidacion requiere conciliacion; el cupo sigue ocupado.' ); }
@@ -379,7 +379,7 @@ function confirm_ticket_refund( $order_id, $request_key, $evidence ) {
 			(int) $woo_refund->get_id(), gmdate( 'Y-m-d H:i:s' ), (int) $request->id, lock_name( $event_id )
 		) );
 		if ( 1 !== $changed ) { $wpdb->query( 'ROLLBACK' ); $transaction_started = false; return error( 'refund_uncertain', 'La confirmacion requiere conciliacion; el cupo sigue ocupado.' ); }
-		$remaining = $wpdb->get_var( $wpdb->prepare( 'SELECT COUNT(*) FROM ' . tickets_table() . ' WHERE order_id = %d AND status = %s', $order_id, 'issued' ) );
+		$remaining = $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM " . tickets_table() . " WHERE order_id = %d AND status IN ('issued','cancelled')", $order_id ) );
 		if ( $wpdb->last_error || null === $remaining ) {
 			$wpdb->query( 'ROLLBACK' ); $transaction_started = false;
 			return error( 'refund_uncertain', 'No se puede verificar las entradas vigentes.' );

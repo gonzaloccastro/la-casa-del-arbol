@@ -177,6 +177,17 @@ function reminder_finish( $order_id, $status, $error_code = '', $next = 0 ) {
 }
 
 function send_ticket_reminder( $order_id ) {
+	$order = wc_get_order( (int) $order_id );
+	$event_id = $order ? (int) $order->get_meta( '_lcda_ticket_event_id' ) : 0;
+	if ( ! $event_id ) { return false; }
+	$owned_before = ! empty( $GLOBALS['lcda_config_locks'][ $event_id ] );
+	$lock = acquire( $event_id );
+	if ( is_wp_error( $lock ) ) { return false; }
+	try { return send_ticket_reminder_locked( $order_id ); }
+	finally { if ( ! $owned_before ) { release( $event_id ); } }
+}
+
+function send_ticket_reminder_locked( $order_id ) {
 	global $wpdb;
 	$order_id = (int) $order_id;
 	if ( $order_id <= 0 || (int) get_option( REMINDER_SCHEMA_OPTION, 0 ) !== REMINDER_SCHEMA ) { return false; }
