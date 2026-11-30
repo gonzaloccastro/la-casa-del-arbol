@@ -39,3 +39,12 @@ powershell.exe -NoProfile -File .\tools\qa-payment-concurrency.ps1
 Each competing worker and the final-state verifier has a separate WordPress bootstrap and MySQL connection inside the run-owned PHP Job Object. The verifier starts after the competing workers exit and reads Woo orders and variation stock through fresh Woo CRUD objects. The injected HTTP callback records local POST invocations; the offline guard blocks external HTTP. Timeout and ambiguous responses must both classify as `uncertain`, retain the reservation, and leave the Woo order unpaid without tickets.
 
 The crash-after-consumption scenario verifies the durable state after `consume_payment_dispatch()` and terminates that worker before any simulated POST. It does not interrupt the complete `dispatch_payway_payment()` orchestration between consumption and its network POST, so it does not establish full coverage of that crash window or exactly-once network delivery.
+
+Run the payment operations admin screen and manual verification against each order datastore:
+
+```powershell
+powershell.exe -NoProfile -File .\tools\qa-mysql.ps1 -Suite WpWooPaymentAdmin -OrderStorage Legacy
+powershell.exe -NoProfile -File .\tools\qa-mysql.ps1 -Suite WpWooPaymentAdmin -OrderStorage Hpos
+```
+
+Each run asserts its Woo storage mode, invokes the production admin registration, renderers and manual action, and checks persisted ledger, reservation, ticket and Woo CRUD records. The provider GET is intercepted with synthetic responses after the run-owned offline guard; no external HTTP or payment POST is sent. A second WordPress/MySQL process pauses inside a manual lookup while automatic recovery attempts to claim the same lease.
