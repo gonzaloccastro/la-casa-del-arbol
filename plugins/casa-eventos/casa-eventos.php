@@ -61,6 +61,7 @@ if ( is_admin() ) {
 	require_once CASA_EVENTOS_DIR . 'inc/admin/categories.php';
 	require_once CASA_EVENTOS_DIR . 'inc/admin/settings-page.php';
 	require_once CASA_EVENTOS_DIR . 'inc/admin/notices.php';
+	require_once CASA_EVENTOS_DIR . 'inc/admin/payment-operations.php';
 }
 
 /**

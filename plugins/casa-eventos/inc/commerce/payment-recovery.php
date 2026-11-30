@@ -152,6 +152,57 @@ function payment_recovery_manual_note( $order_id, $code ) {
 	} catch ( \Throwable $exception ) { /* Recovery state remains durable even if Woo notes fail. */ }
 }
 
+/** Verify one persisted uncertain attempt through the same lease and GET reconciliation as cron. */
+function verify_payment_attempt_manually( $id, $gateway = null, $now = null ) {
+	global $wpdb;
+	$now = null === $now ? time() : (int) $now;
+	if ( ! available() || (int) get_option( PAYMENT_ATTEMPT_SCHEMA_OPTION, 0 ) !== PAYMENT_ATTEMPT_SCHEMA
+		|| (int) get_option( PAYMENT_RECOVERY_OPTION, 0 ) !== PAYMENT_RECOVERY_SCHEMA
+		|| ! is_int( $id ) || $id < 1 ) { return 'unavailable'; }
+	$row = $wpdb->get_row( $wpdb->prepare( 'SELECT a.id,a.event_id,a.order_id,a.attempt_key,r.attempts FROM ' . payment_attempts_table()
+		. ' a LEFT JOIN ' . payment_recovery_table() . ' r ON r.attempt_id = a.id'
+		. " WHERE a.id = %d AND a.status IN ('unknown','reconciliation_required') AND a.active_slot = 1 LIMIT 1", $id ) );
+	if ( $wpdb->last_error || ! $row ) { return 'ineligible'; }
+	if ( null === $gateway ) {
+		try {
+			$merchant = getenv( 'LCDA_PAYWAY_SANDBOX_MERCHANT_ID' );
+			$site = getenv( 'LCDA_PAYWAY_SANDBOX_SITE_ID' );
+			$gateway = new Payway_Gateway( array( 'merchant_id' => $merchant, 'site_id' => $site ),
+				Payway_Sandbox_Transport::from_environment( $merchant, $site ) );
+		} catch ( \Throwable $exception ) { return 'unconfigured'; }
+	}
+	if ( ! $gateway instanceof Trusted_Payment_Gateway ) { return 'unavailable'; }
+	// The durable claim rejects an active lease, a future retry and exhausted jobs.
+	if ( ! payment_recovery_claim( $row, $now ) ) { return 'busy'; }
+	return payment_recovery_process_claim( $row, $gateway, $now );
+}
+
+/** Shared post-claim work; both entry points consume the same recovery lease. */
+function payment_recovery_process_claim( $row, Trusted_Payment_Gateway $gateway, $now ) {
+	$lease = $now + PAYMENT_RECOVERY_LEASE;
+	try { $result = reconcile_payment_attempt( (int) $row->event_id, (string) $row->attempt_key, $gateway ); }
+	catch ( \Throwable $exception ) { $result = error( 'payment_uncertain', 'La conciliacion requiere reintento.' ); }
+	$current = payment_attempt_row( (string) $row->attempt_key );
+	$code = is_wp_error( $result ) ? $result->get_error_code() : ( $result['status'] ?? 'exception' );
+	if ( is_string( $code ) && str_starts_with( $code, 'casa_tickets_' ) ) { $code = substr( $code, 13 ); }
+	if ( 'payment_evidence' === $code && $gateway instanceof Payway_Gateway ) {
+		$provider_code = $gateway->last_lookup_error_code();
+		if ( $provider_code ) { $code = 'provider_' . $provider_code; }
+	}
+	if ( ! is_wp_error( $current ) && $current && in_array( $current->status, array( 'approved', 'declined' ), true ) ) {
+		payment_recovery_finish( (int) $row->id, $lease, 'settled', 0, $current->status, $now );
+		return 'settled';
+	}
+	if ( ! is_wp_error( $current ) && $current && 'manual_resolution' === $current->status ) { $code = 'payment_manual'; }
+	$tries = (int) ( $row->attempts ?? 0 ) + 1;
+	$manual = in_array( $code, array( 'payment_manual', 'payment_mismatch' ), true ) || $tries >= PAYMENT_RECOVERY_MAX_ATTEMPTS;
+	$final_code = $manual && $tries >= PAYMENT_RECOVERY_MAX_ATTEMPTS ? 'exhausted' : $code;
+	$finished = payment_recovery_finish( (int) $row->id, $lease, $manual ? 'manual_intervention' : 'pending',
+		$manual ? 0 : payment_recovery_next( $tries, $now ), $final_code, $now );
+	if ( $manual && $finished ) { payment_recovery_manual_note( $row->order_id, $final_code ); }
+	return $manual ? 'manual_intervention' : 'pending';
+}
+
 /** Injected gateway is used only by offline tests; cron builds the existing GET transport. */
 function run_payment_recovery( $gateway = null, $now = null ) {
 	global $wpdb;
@@ -179,27 +230,6 @@ function run_payment_recovery( $gateway = null, $now = null ) {
 	}
 	if ( ! $gateway instanceof Trusted_Payment_Gateway ) { return 'unavailable'; }
 	if ( ! payment_recovery_claim( $row, $now ) ) { return 'busy'; }
-	$lease = $now + PAYMENT_RECOVERY_LEASE;
-	try { $result = reconcile_payment_attempt( (int) $row->event_id, (string) $row->attempt_key, $gateway ); }
-	catch ( \Throwable $exception ) { $result = error( 'payment_uncertain', 'La conciliacion requiere reintento.' ); }
-	$current = payment_attempt_row( (string) $row->attempt_key );
-	$code = is_wp_error( $result ) ? $result->get_error_code() : ( $result['status'] ?? 'exception' );
-	if ( is_string( $code ) && str_starts_with( $code, 'casa_tickets_' ) ) { $code = substr( $code, 13 ); }
-	if ( 'payment_evidence' === $code && $gateway instanceof Payway_Gateway ) {
-		$provider_code = $gateway->last_lookup_error_code();
-		if ( $provider_code ) { $code = 'provider_' . $provider_code; }
-	}
-	if ( ! is_wp_error( $current ) && $current && in_array( $current->status, array( 'approved', 'declined' ), true ) ) {
-		payment_recovery_finish( (int) $row->id, $lease, 'settled', 0, $current->status, $now );
-		return 'settled';
-	}
-	if ( ! is_wp_error( $current ) && $current && 'manual_resolution' === $current->status ) { $code = 'payment_manual'; }
-	$tries = (int) ( $row->attempts ?? 0 ) + 1;
-	$manual = in_array( $code, array( 'payment_manual', 'payment_mismatch' ), true ) || $tries >= PAYMENT_RECOVERY_MAX_ATTEMPTS;
-	$final_code = $manual && $tries >= PAYMENT_RECOVERY_MAX_ATTEMPTS ? 'exhausted' : $code;
-	$finished = payment_recovery_finish( (int) $row->id, $lease, $manual ? 'manual_intervention' : 'pending',
-		$manual ? 0 : payment_recovery_next( $tries, $now ), $final_code, $now );
-	if ( $manual && $finished ) { payment_recovery_manual_note( $row->order_id, $final_code ); }
-	return $manual ? 'manual_intervention' : 'pending';
+	return payment_recovery_process_claim( $row, $gateway, $now );
 }
 add_action( PAYMENT_RECOVERY_HOOK, __NAMESPACE__ . '\\run_payment_recovery' );

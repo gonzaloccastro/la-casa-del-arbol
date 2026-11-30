@@ -12,6 +12,19 @@ class T4_Recovery_Transport implements Commerce\Payway_Query_Transport {
 class T4_Recovery_Db extends T4_Attempt_Db {
 	public $recovery = array();
 	public function get_row( $sql ) {
+		if ( str_contains( $sql, 'LEFT JOIN unit_lcda_payment_recovery r ON r.attempt_id = a.id' ) && str_contains( $sql, 'WHERE a.id =' ) ) {
+			preg_match( '/WHERE a.id = ([0-9]+)/', $sql, $match );
+			foreach ( $this->attempts as $attempt ) {
+				if ( (int) $attempt->id === (int) ( $match[1] ?? 0 )
+					&& in_array( $attempt->status, array( 'unknown', 'reconciliation_required' ), true )
+					&& 1 === (int) $attempt->active_slot ) {
+					return (object) array( 'id' => $attempt->id, 'event_id' => $attempt->event_id,
+						'order_id' => $attempt->order_id, 'attempt_key' => $attempt->attempt_key,
+						'attempts' => $this->recovery[ $attempt->id ]->attempts ?? null );
+				}
+			}
+			return null;
+		}
 		if ( str_contains( $sql, 'JOIN unit_lcda_payment_attempts a ON a.id = r.attempt_id' ) ) {
 			preg_match( '/r.lease_until <= ([0-9]+)/', $sql, $match );
 			$now = (int) ( $match[1] ?? 0 );
@@ -230,5 +243,45 @@ $GLOBALS['t_recovery_cron_due'] = 0;
 Commerce\maybe_schedule_payment_recovery();
 t_eq( 3, $GLOBALS['t_recovery_cron_calls'], 'lost cron event is scheduled again' );
 t_eq( 300, Commerce\payment_recovery_interval( array() )['lcda_payment_recovery_5m']['interval'], 'cron interval remains bounded' );
+
+// Manual verification addresses one existing ledger row and shares the worker lease.
+$attempt->status = 'reconciliation_required'; $attempt->active_slot = 1;
+$reservation->status = 'payment_pending'; $reservation->payment_hash = '';
+$reservation->attempt_hash = hash( 'sha256', $attempt->attempt_key );
+$order->status = 'pending'; $order->paid = false; $order->transaction_id = '';
+$job->status = 'pending'; $job->attempts = 0; $job->due_at = 0; $job->lease_until = 0;
+$gateway->result = $evidence;
+$manual_now = $now + 200000;
+$queries_before = $gateway->queries;
+t_eq( 'ineligible', Commerce\verify_payment_attempt_manually( 999999, $gateway, $manual_now ), 'manual lookup rejects unrelated ID' );
+t_eq( $queries_before, $gateway->queries, 'unrelated ID never queries provider' );
+t_eq( 'pending', Commerce\verify_payment_attempt_manually( (int) $attempt->id, $gateway, $manual_now ), 'unknown manual lookup stays pending' );
+t_eq( 'payment_pending', $reservation->status, 'manual unknown keeps capacity' );
+t_eq( 'busy', Commerce\verify_payment_attempt_manually( (int) $attempt->id, $gateway, $manual_now ), 'retry due time blocks repeated manual lookup' );
+$job->status = 'running'; $job->lease_until = $manual_now + 1000; $job->due_at = 0;
+t_eq( 'busy', Commerce\verify_payment_attempt_manually( (int) $attempt->id, $gateway, $manual_now + 1 ), 'automatic lease blocks manual lookup' );
+t_eq( 'idle', Commerce\run_payment_recovery( $gateway, $manual_now + 1 ), 'manual and worker do not overlap' );
+$job->status = 'pending'; $job->lease_until = 0; $job->due_at = 0;
+$transport->code = 'timeout';
+t_eq( 'pending', Commerce\verify_payment_attempt_manually( (int) $attempt->id, $failed_lookup, $manual_now + 2 ), 'provider error stays pending' );
+t_eq( 'provider_timeout', $job->last_code, 'manual provider error is redacted to fixed code' );
+t_eq( 'payment_pending', $reservation->status, 'manual provider error keeps capacity' );
+$job->status = 'pending'; $job->due_at = 0;
+$gateway->result['status'] = 'declined'; $gateway->result['transaction_id'] = 'manual-decline';
+t_eq( 'settled', Commerce\verify_payment_attempt_manually( (int) $attempt->id, $gateway, $manual_now + 3 ), 'verified manual rejection settles' );
+t_eq( 'declined', $attempt->status, 'manual rejection writes verified ledger state' );
+t_eq( 'ineligible', Commerce\verify_payment_attempt_manually( (int) $attempt->id, $gateway, $manual_now + 4 ), 'settled attempt cannot query again' );
+$attempt->status = 'reconciliation_required'; $attempt->active_slot = 1;
+$reservation->status = 'payment_pending'; $reservation->payment_hash = '';
+$reservation->attempt_hash = hash( 'sha256', $attempt->attempt_key );
+$job->status = 'pending'; $job->attempts = 0; $job->due_at = 0;
+$gateway->result['status'] = 'approved'; $gateway->result['transaction_id'] = 'manual-approval';
+$before = $order->completions;
+t_eq( 'pending', Commerce\verify_payment_attempt_manually( (int) $attempt->id, $gateway, $manual_now + 5 ), 'approval with interrupted ticket write stays retryable' );
+t_eq( $before + 1, $order->completions, 'manual approval completes Woo once' );
+t_eq( 'paid', $reservation->status, 'manual approval confirms reservation' );
+$job->due_at = 0;
+t_eq( 'pending', Commerce\verify_payment_attempt_manually( (int) $attempt->id, $gateway, $manual_now + 6 ), 'ticket write retry uses existing payment' );
+t_eq( $before + 1, $order->completions, 'manual ticket retry does not duplicate payment' );
 
 $GLOBALS['wpdb'] = $old_db;

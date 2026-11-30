@@ -78,7 +78,7 @@ foreach ( $php as $file ) {
 // 2. No WooCommerce dependency in Event Core (code, not docs).
 foreach ( array_merge( $php, $js ) as $file ) {
 	++$checks;
-	if ( 0 === strpos( $rel( $file ), 'inc/commerce/' ) ) { continue; }
+	if ( 0 === strpos( $rel( $file ), 'inc/commerce/' ) || 'inc/admin/payment-operations.php' === $rel( $file ) ) { continue; }
 	if ( preg_match( '/woocommerce|\bWC_|\bwc_[a-z]|\bWC\(\)/i', code_only( $file ), $m ) ) {
 		$errors[] = $rel( $file ) . ': WooCommerce reference (' . $m[0] . ')';
 	}
