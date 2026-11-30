@@ -3,6 +3,7 @@
 use CasaEventos\Commerce;
 
 t_group( 'T4-B2.3B-2A/payment endpoint' );
+t_eq( false, Commerce\checkout_enabled(), 'public checkout is disabled by default' );
 t_eq( false, Commerce\payment_endpoint_enabled(), 'payment action is disabled without explicit constant' );
 t_ok( isset( $GLOBALS['t_hooks']['admin_post_nopriv_lcda_ticket_pay'] ), 'guest POST action registered' );
 t_ok( isset( $GLOBALS['t_hooks']['admin_post_lcda_ticket_pay'] ), 'logged-in POST action registered' );
