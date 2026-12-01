@@ -7,6 +7,7 @@ if ( ! defined( 'ABSPATH' ) ) { exit; }
 	<table role="presentation" style="width:100%;border-collapse:collapse"><tr><td align="center" style="padding:24px">
 		<table role="presentation" style="width:100%;max-width:600px;background:#fff;border-collapse:collapse"><tr><td style="padding:32px">
 			<p style="font-size:13px;letter-spacing:.08em;text-transform:uppercase"><?php echo esc_html( $data['site_name'] ); ?></p>
+			<?php if ( ! empty( $data['logo_url'] ) ) : ?><p><img src="<?php echo esc_url( $data['logo_url'] ); ?>" alt="<?php echo esc_attr( $data['site_name'] ); ?>" style="max-width:180px;height:auto"></p><?php endif; ?>
 			<h1 style="font-size:25px">Tu evento es mañana</h1>
 			<p>Pedido #<?php echo esc_html( $data['order']->get_order_number() ); ?> · <?php echo esc_html( $data['event']['title'] ); ?></p>
 			<p>Fecha y hora: <?php echo esc_html( $data['event']['start_local'] ); ?> (<?php echo esc_html( $data['event']['timezone'] ); ?>)</p>
@@ -16,6 +17,7 @@ if ( ! defined( 'ABSPATH' ) ) { exit; }
 				<ul><?php foreach ( $group['codes'] as $code ) : ?><li><code><?php echo esc_html( $code ); ?></code></li><?php endforeach; ?></ul>
 			<?php endforeach; ?>
 			<p>Guarda los identificadores de tus entradas para presentarlos al ingresar.</p>
+			<p>Si necesitás ayuda, escribinos a <a href="<?php echo esc_url( 'mailto:' . $data['contact'] ); ?>"><?php echo esc_html( $data['contact'] ); ?></a> e indicá el número de pedido. No envíes datos de tu tarjeta.</p>
 		</td></tr></table>
 	</td></tr></table>
 </body>

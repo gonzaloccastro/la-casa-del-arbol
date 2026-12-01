@@ -46,6 +46,14 @@ try {
 		$GLOBALS['qa_cancel_mail'][] = $args;
 		return $pre;
 	}, 10, 2 );
+	add_filter( 'pre_wp_mail', static function ( $pre, $args ) {
+		$subject = (string) ( $args['subject'] ?? '' );
+		return str_starts_with( $subject, 'Evento cancelado:' ) || str_starts_with( $subject, 'Pago rechazado:' )
+			|| str_starts_with( $subject, 'Problema con la entrega de entradas:' ) ? true : $pre;
+	}, 20, 2 );
+	add_filter( 'pre_wp_mail', static function ( $pre, $args ) {
+		return str_starts_with( (string) ( $args['subject'] ?? '' ), 'Confirmacion de compra:' ) ? false : $pre;
+	}, PHP_INT_MAX, 2 );
 	$buyer_mail = static function () {
 		return array_values( array_filter( $GLOBALS['qa_cancel_mail'], static function ( $mail ) {
 			return in_array( 'buyer@example.invalid', (array) ( $mail['to'] ?? array() ), true );
@@ -66,6 +74,39 @@ try {
 	qa_cancel_event( $f['event_id'] );
 	qa_payment_check( 'cancelled' === C\reservation_by_id( $f['event_id'], $f['reservation_id'] )->status,
 		'repeated cancellation is idempotent' );
+
+	$f = qa_payment_fixture();
+	qa_payment_result( C\claim_payment_attempt_dispatch( $f['event_id'], $f['reservation_id'], $f['attempt_key'] ), 'rejected-payment dispatch claimed' );
+	$gateway = new Qa_Cancel_Gateway(); $gateway->status = 'declined';
+	qa_payment_result( C\reconcile_payment_attempt( $f['event_id'], $f['attempt_key'], $gateway ), 'rejected payment reconciled' );
+	$buyer_status = C\buyer_purchase_status( $f['event_id'], $f['reservation_id'], $f['request_key'], $f['secret'] );
+	qa_payment_check( is_array( $buyer_status ) && 'rejected' === $buyer_status['state'], 'guest sees verified rejection' );
+	qa_payment_check( true === C\send_buyer_incident_notice( $f['order_id'], 'payment_rejected' ), 'rejection notice sent' );
+	qa_payment_check( 1 === count( $buyer_mail() ) && str_contains( (string) $buyer_mail()[0]['message'], 'Contactanos antes de realizar otro intento' ),
+		'rejection notice gives safe next action' );
+	qa_payment_error( C\reconcile_payment_attempt( $f['event_id'], $f['attempt_key'], $gateway ),
+		'casa_tickets_payment_uncertain', 'closed rejected attempt cannot be reconciled as a new payment' );
+	qa_payment_check( false === C\send_buyer_incident_notice( $f['order_id'], 'payment_rejected' ) && 1 === count( $buyer_mail() ),
+		'rejected reconciliation cannot duplicate notice' );
+	$GLOBALS['qa_cancel_mail'] = array();
+
+	$f = qa_payment_fixture();
+	qa_payment_result( C\claim_payment_attempt_dispatch( $f['event_id'], $f['reservation_id'], $f['attempt_key'] ), 'delivery-fixture dispatch claimed' );
+	$gateway = new Qa_Cancel_Gateway(); $gateway->status = 'approved';
+	qa_payment_result( C\reconcile_payment_attempt( $f['event_id'], $f['attempt_key'], $gateway ), 'delivery-fixture payment verified' );
+	for ( $attempt_number = 1; $attempt_number <= 3; ++$attempt_number ) {
+		$wpdb->query( $wpdb->prepare( "UPDATE " . C\ticket_mail_table() . " SET next_attempt = 0 WHERE order_id = %d AND status IN ('pending','retry')", $f['order_id'] ) );
+		qa_payment_error( C\send_ticket_confirmation_email( $f['order_id'] ), 'casa_tickets_ticket_mail_failed',
+			'delivery failure attempt ' . $attempt_number );
+	}
+	qa_payment_check( 'blocked' === C\buyer_delivery_state( $f['order_id'] ), 'three delivery failures require buyer action' );
+	$GLOBALS['qa_cancel_mail'] = array();
+	qa_payment_check( true === C\send_buyer_incident_notice( $f['order_id'], 'delivery_failed' ), 'delivery incident notice sent' );
+	qa_payment_check( 1 === count( $buyer_mail() ) && str_contains( (string) $buyer_mail()[0]['message'], 'No realices otro pago' ),
+		'delivery notice does not invite a second payment' );
+	qa_payment_check( false === C\send_buyer_incident_notice( $f['order_id'], 'delivery_failed' ) && 1 === count( $buyer_mail() ),
+		'delivery incident notice is idempotent' );
+	$GLOBALS['qa_cancel_mail'] = array();
 
 	$f = qa_payment_fixture();
 	qa_cancel_event( $f['event_id'] );
@@ -126,6 +167,10 @@ try {
 		&& array( 'cancelled', 'cancelled' ) === qa_cancel_statuses( $f['order_id'] ),
 		'repeated approval preserves one payment and two invalid units' );
 	qa_payment_check( ! $buyer_mail(), 'no buyer admission email sent for cancelled event' );
+	qa_payment_check( true === C\send_cancellation_notice( $f['order_id'] ), 'late approved purchase receives cancellation notice' );
+	qa_payment_check( 1 === count( $buyer_mail() ) && false === C\send_cancellation_notice( $f['order_id'] ),
+		'late approval cancellation notice is not duplicated' );
+	$GLOBALS['qa_cancel_mail'] = array();
 
 	// A normally paid order has queued mail and issued units before cancellation.
 	$f = qa_payment_fixture();
@@ -133,7 +178,17 @@ try {
 	$gateway = new Qa_Cancel_Gateway(); $gateway->status = 'approved';
 	qa_payment_result( C\reconcile_payment_attempt( $f['event_id'], $f['attempt_key'], $gateway ), 'pre-cancellation approval settled' );
 	qa_payment_check( array( 'issued', 'issued' ) === qa_cancel_statuses( $f['order_id'] ), 'paid units initially issued' );
+	$buyer_status = C\buyer_purchase_status( $f['event_id'], $f['reservation_id'], $f['request_key'], $f['secret'] );
+	qa_payment_check( is_array( $buyer_status ) && 'paid' === $buyer_status['state'], 'verified payment visible to original guest' );
+	qa_payment_error( C\buyer_purchase_status( $f['event_id'], $f['reservation_id'], $f['request_key'], bin2hex( random_bytes( 32 ) ) ),
+		'casa_tickets_status_forbidden', 'foreign guest session denied' );
+	qa_payment_error( C\buyer_purchase_status( $f['event_id'], $f['reservation_id'], wp_generate_uuid4(), $f['secret'] ),
+		'casa_tickets_status_forbidden', 'invalid reservation key denied' );
+	qa_payment_error( C\buyer_purchase_status( $f['event_id'], $f['reservation_id'], $f['request_key'], $f['secret'],
+		time() + C\BUYER_STATUS_LIFETIME + 1 ), 'casa_tickets_status_forbidden', 'guest status access expires' );
 	qa_cancel_event( $f['event_id'] );
+	$buyer_status = C\buyer_purchase_status( $f['event_id'], $f['reservation_id'], $f['request_key'], $f['secret'] );
+	qa_payment_check( is_array( $buyer_status ) && 'cancelled' === $buyer_status['state'], 'cancelled purchase has no approved admission state' );
 	$GLOBALS['qa_cancel_mail'] = array();
 	qa_payment_check( array( 'cancelled', 'cancelled' ) === qa_cancel_statuses( $f['order_id'] ),
 		'cancellation durably invalidates existing admission' );
@@ -143,6 +198,14 @@ try {
 		'confirmation worker sends no misleading mail' );
 	qa_payment_check( false === C\send_ticket_reminder( $f['order_id'] ) && ! $buyer_mail(),
 		'reminder worker sends no misleading mail' );
+	qa_payment_check( true === C\send_cancellation_notice( $f['order_id'] ), 'cancellation notice sent once from queued order' );
+	$cancel_mail = $buyer_mail();
+	qa_payment_check( 1 === count( $cancel_mail ) && str_contains( (string) $cancel_mail[0]['message'], 'no realiza un reembolso automático' )
+		&& ! str_contains( (string) $cancel_mail[0]['message'], 'presentarlos al ingresar' ),
+		'cancellation notice has no admission or false refund instruction' );
+	qa_payment_check( false === C\send_cancellation_notice( $f['order_id'] ) && 1 === count( $buyer_mail() ),
+		'replayed cancellation cannot duplicate mail' );
+	$GLOBALS['qa_cancel_mail'] = array();
 	qa_payment_result( E\save_event( $f['event_id'], array( 'status' => 'active' ), null ), 'administrator reactivated event' );
 	C\release( $f['event_id'] );
 	qa_payment_check( array( 'cancelled', 'cancelled' ) === qa_cancel_statuses( $f['order_id'] ),
@@ -155,6 +218,9 @@ try {
 		'full refund requested for cancelled purchase' );
 	qa_payment_check( 'requested' === $refund['status'] && ! wc_get_order( $f['order_id'] )->get_refunds(),
 		'full refund request preserves history without claiming external completion' );
+	$buyer_status = C\buyer_purchase_status( $f['event_id'], $f['reservation_id'], $f['request_key'], $f['secret'] );
+	qa_payment_check( is_array( $buyer_status ) && 'refund_pending' === $buyer_status['refund_state'],
+		'guest sees refund request as pending' );
 	qa_payment_error( C\confirm_ticket_refund( $f['order_id'], $request_key, array( 'reference' => 'unverified' ) ),
 		'casa_tickets_refund_evidence', 'unverified refund cannot complete' );
 	qa_payment_check( array( 'cancelled', 'cancelled' ) === qa_cancel_statuses( $f['order_id'] )
@@ -170,6 +236,9 @@ try {
 		&& 'refunded' === C\reservation_by_id( $f['event_id'], $f['reservation_id'] )->status
 		&& 1 === count( wc_get_order( $f['order_id'] )->get_refunds() ),
 		'only verified external evidence permits local Woo refund and capacity release' );
+	$buyer_status = C\buyer_purchase_status( $f['event_id'], $f['reservation_id'], $f['request_key'], $f['secret'] );
+	qa_payment_check( is_array( $buyer_status ) && 'refunded' === $buyer_status['refund_state'],
+		'guest sees evidence-backed full refund' );
 	qa_cancel_event( $f['event_id'] );
 	$visible = C\ticket_records_for_order( $f['order_id'] );
 	qa_payment_check( is_array( $visible ) && 2 === count( $visible )

@@ -142,6 +142,10 @@ function reconcile_payment_attempt( $event_id, $attempt_key, Trusted_Payment_Gat
 				$target, gmdate( 'Y-m-d H:i:s' ), (int) $attempt->id, lock_name( $event_id ) ) );
 			if ( 1 !== $updated ) { return error( 'payment_uncertain', 'El intento requiere conciliacion.' ); }
 		}
+		if ( 'declined' === $evidence['status'] ) {
+			try { queue_buyer_incident_notice( $order->get_id(), 'payment_rejected' ); }
+			catch ( \Throwable $exception ) { /* Buyer mail cannot alter financial reconciliation. */ }
+		}
 		return array( 'status' => $evidence['status'], 'replayed' => ! empty( $result['replayed'] ),
 			'order_id' => (int) $attempt->order_id, 'admission' => ! ( 'approved' === $evidence['status'] && ! empty( $cancelled ) ) );
 	} catch ( \Throwable $exception ) { return error( 'payment_uncertain', 'La conciliacion requiere reintento.' ); }

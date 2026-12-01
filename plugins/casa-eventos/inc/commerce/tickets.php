@@ -165,6 +165,8 @@ function issue_paid_reservation_tickets_locked( $event_id, $reservation_id, $ord
 		$invalidated = $wpdb->query( $wpdb->prepare( "UPDATE $table SET status = 'cancelled' WHERE order_id = %d AND event_id = %d AND status = 'issued' AND IS_USED_LOCK(%s) = CONNECTION_ID()",
 			$order_id, $event_id, lock_name( $event_id ) ) );
 		if ( false === $invalidated ) { return error( 'ticket_write', 'La invalidacion requiere conciliacion.' ); }
+		try { queue_cancellation_notice( $order_id ); }
+		catch ( \Throwable $exception ) { /* Preserve verified payment and invalidated admission. */ }
 		return array( 'order_id' => (int) $order_id, 'reservation_id' => (int) $reservation_id,
 			'count' => count( $rows ), 'replayed' => 0 === $new_rows, 'admission' => false );
 	}
@@ -242,7 +244,11 @@ function ticket_confirmation_data( $order_id ) {
 	}
 	if ( ! $groups ) { return error( 'ticket_missing', 'No quedan entradas vigentes.' ); }
 	foreach ( $groups as &$group ) { $group['quantity'] = count( $group['codes'] ); } unset( $group );
-	return array( 'order' => $source['order'], 'event' => $event, 'groups' => array_values( $groups ), 'site_name' => wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES ) );
+	$logo_id = (int) get_theme_mod( 'custom_logo', 0 );
+	return array( 'order' => $source['order'], 'event' => $event, 'groups' => array_values( $groups ),
+		'site_name' => wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES ),
+		'logo_url' => $logo_id ? wp_get_attachment_image_url( $logo_id, 'medium' ) : '',
+		'contact' => buyer_contact_email() );
 }
 
 function ticket_confirmation_html( $data ) {
@@ -270,12 +276,15 @@ function send_ticket_confirmation_email_locked( $order_id ) {
 	$table = ticket_mail_table();
 	$now = time();
 	$lease = $now + 300;
+	// A previous worker may have sent mail before dying. Never replay that outcome.
+	$wpdb->query( $wpdb->prepare( "UPDATE $table SET status = 'uncertain', lease_until = 0, last_error = 'interrupted', updated_gmt = %s WHERE order_id = %d AND status = 'sending' AND lease_until < %d",
+		gmdate( 'Y-m-d H:i:s' ), $order_id, $now ) );
 	$claimed = $wpdb->query( $wpdb->prepare(
-		"UPDATE $table SET status = 'sending', attempts = attempts + 1, lease_until = %d, updated_gmt = %s WHERE order_id = %d AND ((status IN ('pending','retry') AND next_attempt <= %d) OR (status = 'sending' AND lease_until < %d))",
-		$lease, gmdate( 'Y-m-d H:i:s' ), $order_id, $now, $now
+		"UPDATE $table SET status = 'sending', attempts = attempts + 1, lease_until = %d, updated_gmt = %s WHERE order_id = %d AND status IN ('pending','retry') AND next_attempt <= %d",
+		$lease, gmdate( 'Y-m-d H:i:s' ), $order_id, $now
 	) );
 	if ( 1 !== $claimed ) { return error( 'ticket_mail_busy', 'La confirmacion no esta lista para enviar.' ); }
-	// Watchdog makes a hard process interruption retryable after the lease expires.
+	// Watchdog detects a hard interruption; the outcome then needs manual review.
 	schedule_ticket_mail( $order_id, $lease + 5 );
 	$data = ticket_confirmation_data( $order_id );
 	if ( is_wp_error( $data ) ) {
@@ -294,6 +303,13 @@ function send_ticket_confirmation_email_locked( $order_id ) {
 	}
 	$state = $wpdb->get_row( $wpdb->prepare( "SELECT attempts FROM $table WHERE order_id = %d", $order_id ) );
 	$attempts = $state ? max( 1, (int) $state->attempts ) : 1;
+	if ( $attempts >= 3 ) {
+		$wpdb->query( $wpdb->prepare( "UPDATE $table SET status = 'blocked', lease_until = 0, last_error = 'delivery_failed', updated_gmt = %s WHERE order_id = %d AND status = 'sending'", gmdate( 'Y-m-d H:i:s' ), $order_id ) );
+		clear_ticket_mail_schedule( $order_id );
+		try { queue_buyer_incident_notice( $order_id, 'delivery_failed' ); }
+		catch ( \Throwable $exception ) { /* Keep the blocked delivery state. */ }
+		return error( 'ticket_mail_failed', 'La entrega requiere asistencia.' );
+	}
 	$delay = min( 3600, 60 * ( 2 ** min( 6, $attempts - 1 ) ) );
 	$wpdb->query( $wpdb->prepare( "UPDATE $table SET status = 'retry', next_attempt = %d, lease_until = 0, last_error = %s, updated_gmt = %s WHERE order_id = %d AND status = 'sending'", $now + $delay, 'wp_mail_failed', gmdate( 'Y-m-d H:i:s' ), $order_id ) );
 	clear_ticket_mail_schedule( $order_id );

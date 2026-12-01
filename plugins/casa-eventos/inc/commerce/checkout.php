@@ -542,6 +542,13 @@ function checkout_post_submit() {
 	</div>
 	<p role="status">El pago online todavía no está disponible. No ingreses datos de tu tarjeta en esta página.</p>
 	<p>La creación del pedido no confirma un pago ni emite entradas. Para conocer cómo continuar, consultá con La Casa del Árbol e indicá el número de pedido.</p>
+	<form method="post" action="<?php echo esc_url( buyer_status_url() ); ?>">
+		<input type="hidden" name="action" value="<?php echo esc_attr( BUYER_STATUS_ACTION ); ?>">
+		<input type="hidden" name="event_id" value="<?php echo esc_attr( $event_id ); ?>">
+		<input type="hidden" name="reservation_id" value="<?php echo esc_attr( $reservation_id ); ?>">
+		<input type="hidden" name="request_key" value="<?php echo esc_attr( $key ); ?>">
+		<button type="submit">Consultar estado de mi compra</button>
+	</form>
 	<?php
 	checkout_document_end();
 	exit;
