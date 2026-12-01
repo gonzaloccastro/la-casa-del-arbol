@@ -1,5 +1,60 @@
 # Disposable WordPress/WooCommerce schema QA
 
+## Browser session (Windows)
+
+Run from the repository root in a dedicated PowerShell terminal:
+
+```powershell
+# Optional explicit override: reservations/checkout only, in this disposable web runtime.
+$env:LCDA_QA_BROWSER_CHECKOUT = '1'
+powershell.exe -NoProfile -File .\tools\qa-mysql.ps1 -Suite Browser -PhpTimeoutSeconds 3600
+```
+
+The console prints the exact session directory after installation. In a second terminal,
+set `$qaRun` to that printed directory. Wait for `browser.ready`, then retrieve the URLs
+and random password (never commit this manifest):
+
+```powershell
+Test-Path -LiteralPath "$qaRun\browser.ready"
+Get-Content -LiteralPath "$qaRun\browser.json" | ConvertFrom-Json
+# Stop normally; the original terminal verifies owned process exit and removes the run.
+New-Item -ItemType File -Path "$qaRun\browser.stop"
+```
+
+Accounts are `qa-admin` (Administrator) and `qa-programador` (Programador), with the
+generated password in `browser.json`. Its `admin`, `organizer`, `buyer` and `event`
+properties are exact runtime URLs. Orders and reservations are synthetic, unpaid;
+the additional prepared attempt has a clearly synthetic recovery display row.
+No dispatch, provider evidence, or settlement is performed. Reservations expire normally.
+
+The PHP 8.2.29 built-in server is sufficient for sequential manual QA. It binds only
+127.0.0.1 on an allocated port; a collision fails readiness rather than accepting another
+server. The router rejects other Host headers and non-loopback clients. Every WP boot
+uses the existing authenticated DB ownership probe. PHP and browser descendants remain
+inside the existing Windows Job Object. Normal stop cleans the owned tree; the timeout
+also terminates the job and is reported as a failure, not a successful session.
+
+Payment is forcibly disabled in the router, inherited Payway environment variables are
+removed before browser startup, and existing HTTP/mail/cron guards remain active. The
+checkout override requires the exact environment value `1`, the disposable MU plugin,
+and a request through this router. Omit it for closed checkout testing.
+
+For an automated bootstrap/HTTP/Chrome DOM/cleanup smoke:
+
+```powershell
+$env:LCDA_QA_BROWSER_SMOKE = '1'
+powershell.exe -NoProfile -File .\tools\qa-mysql.ps1 -Suite Browser -PhpTimeoutSeconds 3600
+Remove-Item Env:LCDA_QA_BROWSER_SMOKE
+```
+
+Smoke uses Chrome at its standard Program Files path and a run-owned profile; manual
+QA can use Edge or Chrome. No automation package or global installation is needed.
+The session uses the theme bundled with WordPress and a buyer shortcode page. Astra,
+the LCDA child theme and its editorial Home/Agenda configuration are not provisioned;
+this harness does not yet establish visual acceptance for those surfaces. Payment UI
+and financial completion remain outside this runtime. Do not use it for concurrency
+claims; use the existing separate-process integration suites.
+
 From the repository root, on Windows PowerShell 5.1 or newer:
 
 ```powershell
