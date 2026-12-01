@@ -245,8 +245,9 @@ try {
 		&& ! array_filter( $visible, static fn( $ticket ) => 'revoked' !== $ticket['status'] || '' !== $ticket['ticket_code'] ),
 		'cancelled-event display preserves verified refund status without exposing admission code' );
 	$export = C\export_order_rows( wc_get_order( $f['order_id'] ), $f['event_id'] );
-	qa_payment_check( 1 === count( $export ) && 'Reembolsada; evento cancelado' === $export[0][14]
-		&& '' === $export[0][13], 'door export preserves verified refund status and no admission identifier' );
+	qa_payment_check( 1 === count( $export ) && 'NO' === $export[0][11] && 0 === $export[0][8]
+		&& '' === $export[0][9] && str_contains( $export[0][12], 'pedido reembolsado' ),
+		'door export preserves verified refund status and no admission identifier' );
 	qa_payment_check( ! C\payment_endpoint_enabled() && ! C\checkout_enabled(), 'public payment gates remain closed' );
 	echo "Cancellation real $storage suite passed.\n";
 } catch ( Throwable $error ) {

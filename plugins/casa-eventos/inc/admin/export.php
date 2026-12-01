@@ -10,7 +10,7 @@ function render_buyer_export( $event_id ) {
 	if ( ! Commerce\export_authorized( (int) $event_id ) ) { return; }
 	$url = admin_url( 'admin-post.php' );
 	echo '<section id="casa-buyer-export"><h2>Compradores y entradas</h2>';
-	echo '<p>Descargá el listado del evento para control de puerta. Incluye pedidos pendientes, estados de emisión y una columna de ingreso para completar en la planilla.</p>';
+	echo '<p>Descargá el listado actualizado antes de abrir puertas. Sólo las filas con Admisión SÍ y unidades habilitadas permiten ingreso; las demás quedan para resolver incidencias. Marcá ingresos y observaciones en la copia de puerta. No compartas el archivo fuera del equipo autorizado.</p>';
 	echo '<form method="post" action="' . esc_url( $url ) . '">';
 	echo '<input type="hidden" name="action" value="lcda_event_buyers_export">';
 	echo '<input type="hidden" name="event_id" value="' . esc_attr( $event_id ) . '">';

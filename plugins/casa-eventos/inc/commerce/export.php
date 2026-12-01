@@ -12,7 +12,7 @@ function export_authorized( $event_id ) {
 }
 
 function export_headers() {
-	return array( 'Pedido', 'Fecha de compra', 'Nombre', 'Apellido', 'Email', 'Teléfono', 'Tipo de entrada', 'Cantidad', 'Precio unitario', 'Total línea', 'Total pedido (repetido)', 'Moneda', 'Estado de pago', 'Identificadores', 'Estado de emisión', 'Ingreso' );
+	return array( 'Pedido', 'Fecha de compra', 'Nombre', 'Apellido', 'Email', 'Teléfono', 'Tipo de entrada', 'Compradas', 'Habilitadas', 'Identificadores vigentes', 'Estado del pedido', 'Admisión', 'Incidencia', 'Ingresos marcados', 'Observaciones' );
 }
 
 /** Excel treats even text cells beginning with these characters as possible formulas in some import paths. */
@@ -38,7 +38,7 @@ function export_row_xml( $row_number, array $values ) {
 	$xml = '<row r="' . $row_number . '">';
 	foreach ( $values as $index => $value ) {
 		$column = chr( 65 + $index );
-		$xml .= export_cell( $column, $row_number, $value, in_array( $index, array( 0, 7, 8, 9, 10 ), true ) );
+		$xml .= export_cell( $column, $row_number, $value, in_array( $index, array( 0, 7, 8 ), true ) );
 	}
 	return $xml . '</row>';
 }
@@ -47,7 +47,7 @@ function export_row_xml( $row_number, array $values ) {
 function export_ticket_codes( $order_id, $event_id ) {
 	global $wpdb;
 	$rows = $wpdb->get_results( $wpdb->prepare(
-		'SELECT order_item_id,unit_number,ticket_code,status FROM ' . tickets_table() . ' WHERE order_id = %d AND event_id = %d ORDER BY order_item_id,unit_number,id',
+		'SELECT id,order_item_id,unit_number,ticket_code,status,reservation_id,ticket_type_id FROM ' . tickets_table() . ' WHERE order_id = %d AND event_id = %d ORDER BY order_item_id,unit_number,id',
 		$order_id, $event_id
 	), ARRAY_A );
 	$codes = array();
@@ -57,15 +57,51 @@ function export_ticket_codes( $order_id, $event_id ) {
 		if ( $item_id <= 0 || $unit <= 0 || isset( $codes[ $item_id ][ $unit ] ) ) { continue; }
 		$codes[ $item_id ][ $unit ] = $record;
 	}
-	return $codes;
+	return $wpdb->last_error ? false : $codes;
+}
+
+/** Only confirmed T6 units can explain revoked ticket rows. */
+function export_refunded_units( $order_id, $event_id, $reservation_id ) {
+	global $wpdb;
+	$rows = $wpdb->get_results( $wpdb->prepare(
+		"SELECT event_id,reservation_id,line_quantities,ticket_ids FROM " . refunds_table() . " WHERE order_id = %d AND status = 'confirmed'", $order_id
+	) );
+	if ( $wpdb->last_error || ! is_array( $rows ) ) { return false; }
+	$totals = array();
+	$ids = array();
+	foreach ( $rows as $row ) {
+		$lines = json_decode( (string) $row->line_quantities, true );
+		$tickets = json_decode( (string) $row->ticket_ids, true );
+		if ( (int) $row->event_id !== (int) $event_id || (int) $row->reservation_id !== (int) $reservation_id
+			|| ! is_array( $lines ) || ! $lines || ! is_array( $tickets ) || ! $tickets ) { return false; }
+		$line_count = 0;
+		foreach ( $lines as $type_id => $quantity ) {
+			$id = integer_value( $type_id, 1 );
+			$qty = integer_value( $quantity, 1 );
+			if ( null === $id || null === $qty ) { return false; }
+			$line_count += $qty;
+			$totals[ $id ] = ( $totals[ $id ] ?? 0 ) + $qty;
+		}
+		if ( $line_count !== count( $tickets ) ) { return false; }
+		foreach ( $tickets as $ticket_id ) {
+			$id = integer_value( $ticket_id, 1 );
+			if ( null === $id || isset( $ids[ $id ] ) ) { return false; }
+			$ids[ $id ] = true;
+		}
+	}
+	return array( 'totals' => $totals, 'ids' => $ids );
 }
 
 function export_order_rows( $order, $event_id ) {
 	if ( ! $order || 'lcda-ticket' !== $order->get_created_via() || (int) $order->get_meta( '_lcda_ticket_event_id' ) !== $event_id ) { return array(); }
 	$event = \CasaEventos\Core\Event::get( (int) $event_id );
 	$cancelled = ! $event || $event->is_cancelled();
+	$source = paid_ticket_source( $order->get_id() );
+	$verified = ! is_wp_error( $source ) && (int) $source['event_id'] === (int) $event_id;
+	$reconciled = $verified && refund_woo_reconciled( $order, $source['row'] );
+	$refunds = $reconciled ? export_refunded_units( $order->get_id(), $event_id, $source['row']->id ) : false;
 	$codes = export_ticket_codes( $order->get_id(), $event_id );
-	$paid = $order->is_paid() && $order->get_date_paid() && in_array( $order->get_status(), array( 'processing', 'completed' ), true );
+	if ( false === $codes ) { throw new \RuntimeException( 'ticket_query' ); }
 	$date = $order->get_date_created();
 	$created = $date ? $date->date_i18n( 'Y-m-d H:i:s' ) : '';
 	$rows = array();
@@ -75,29 +111,32 @@ function export_order_rows( $order, $event_id ) {
 		if ( $quantity <= 0 ) { continue; }
 		$line_codes = $codes[ $item->get_id() ] ?? array();
 		$issued = array();
-		foreach ( $line_codes as $unit => $record ) {
-			if ( $unit <= $quantity && 'issued' === $record['status'] ) { $issued[] = $record['ticket_code']; }
-		}
-		$state = ! $paid ? ( 'pending' === $order->get_status() ? 'Reserva pendiente de pago' : 'Sin pago confirmado' )
-			: ( count( $issued ) === $quantity ? 'Emitidas' : ( $issued ? 'Emisión parcial' : 'Pendiente de emisión' ) );
-		$unit_price = (string) $item->get_meta( '_lcda_ticket_unit_price' );
 		$revoked = 0;
-		$cancelled_units = 0;
+		$invalid = false;
 		foreach ( $line_codes as $unit => $record ) {
-			if ( $unit <= $quantity && 'revoked' === $record['status'] ) { ++$revoked; }
-			if ( $unit <= $quantity && 'cancelled' === $record['status'] ) { ++$cancelled_units; }
+			if ( $unit > $quantity || ! $verified || (int) $record['reservation_id'] !== (int) $source['row']->id
+				|| (int) $record['ticket_type_id'] !== (int) $item->get_variation_id() ) { $invalid = true; continue; }
+			$refunded = is_array( $refunds ) && isset( $refunds['ids'][ (int) $record['id'] ] );
+			if ( 'issued' === $record['status'] && ! $refunded && preg_match( '/^[a-f0-9]{64}$/D', (string) $record['ticket_code'] ) ) {
+				$issued[] = $record['ticket_code'];
+			} elseif ( 'revoked' === $record['status'] && $refunded ) { ++$revoked; }
+			elseif ( 'cancelled' !== $record['status'] ) { $invalid = true; }
 		}
-		if ( $revoked ) { $state = $issued ? 'Reembolso parcial: ' . $revoked . ' invalidada(s)' : 'Reembolsada'; }
-		if ( $cancelled_units ) { $state = 'Entradas invalidadas por cancelación; verificar reembolso'; }
-		if ( $cancelled ) {
-			$state = $revoked === $quantity ? 'Reembolsada; evento cancelado'
-				: ( ! $paid ? 'Evento cancelado: sin derecho de ingreso; revisar pago'
-					: 'Evento cancelado: sin derecho de ingreso; revisar reembolso' );
-		}
+		$complete = count( $line_codes ) === $quantity && ! $invalid;
+		$refund_match = is_array( $refunds ) && ( $refunds['totals'][ (int) $item->get_variation_id() ] ?? 0 ) === $revoked;
+		$eligible = ! $cancelled && $verified && $reconciled && $complete && $refund_match ? count( $issued ) : 0;
+		$reason = '';
+		if ( $cancelled ) { $reason = 'Evento cancelado; ' . ( 'refunded' === $order->get_status() ? 'pedido reembolsado' : 'revisar reembolso' ); }
+		elseif ( 'refunded' === $order->get_status() ) { $reason = 'Pedido reembolsado'; }
+		elseif ( ! $verified ) { $reason = 'Pago o reserva sin verificación'; }
+		elseif ( ! $reconciled || false === $refunds ) { $reason = 'Reembolso requiere conciliación'; }
+		elseif ( ! $complete || ! $refund_match ) { $reason = 'Entradas requieren conciliación'; }
+		elseif ( $revoked ) { $reason = 'Reembolso parcial: ' . $revoked . ' invalidada(s)'; }
+		elseif ( ! $eligible ) { $reason = 'Sin entradas vigentes'; }
 		$rows[] = array( $order->get_id(), $created, $order->get_billing_first_name(), $order->get_billing_last_name(),
-			$order->get_billing_email(), $order->get_billing_phone(), $item->get_name(), $quantity - $revoked,
-			is_numeric( $unit_price ) ? $unit_price : '', $item->get_total(), $order->get_total(), $order->get_currency(),
-			wc_get_order_status_name( $order->get_status() ), $cancelled ? '' : implode( ', ', $issued ), $state, '' );
+			$order->get_billing_email(), $order->get_billing_phone(), $item->get_name(), $quantity, $eligible,
+			$eligible ? implode( ', ', $issued ) : '', wc_get_order_status_name( $order->get_status() ),
+			$eligible ? 'SÍ' : 'NO', $reason, '', '' );
 	}
 	return $rows;
 }
@@ -113,7 +152,7 @@ function export_write_file( $event_id, $destination ) {
 	if ( ! $handle ) { @unlink( $sheet ); return error( 'export_file', 'No se pudo crear el archivo temporal.' ); }
 	$success = false;
 	try {
-		fwrite( $handle, '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetData>' );
+		fwrite( $handle, '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols><col min="1" max="2" width="18" customWidth="1"/><col min="3" max="4" width="19" customWidth="1"/><col min="5" max="7" width="26" customWidth="1"/><col min="8" max="9" width="13" customWidth="1"/><col min="10" max="10" width="48" customWidth="1"/><col min="11" max="11" width="21" customWidth="1"/><col min="12" max="12" width="12" customWidth="1"/><col min="13" max="13" width="35" customWidth="1"/><col min="14" max="15" width="23" customWidth="1"/></cols><sheetData>' );
 		fwrite( $handle, export_row_xml( 1, export_headers() ) );
 		$row_number = 2;
 		$page = 1;
@@ -133,7 +172,7 @@ function export_write_file( $event_id, $destination ) {
 			if ( count( $ids ) < EXPORT_BATCH_SIZE ) { break; }
 			++$page;
 		}
-		fwrite( $handle, '</sheetData><autoFilter ref="A1:P' . max( 1, $row_number - 1 ) . '"/></worksheet>' );
+		fwrite( $handle, '</sheetData><autoFilter ref="A1:O' . max( 1, $row_number - 1 ) . '"/><pageMargins left="0.25" right="0.25" top="0.5" bottom="0.5" header="0.25" footer="0.25"/><pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>' );
 		fclose( $handle );
 		$handle = null;
 		$zip = new \ZipArchive();

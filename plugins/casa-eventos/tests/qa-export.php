@@ -92,12 +92,12 @@ try {
 	$zip->close();
 	$doc = new DOMDocument(); qa_assert( $doc->loadXML( $xml ), 'worksheet invalid XML' );
 	qa_assert( substr_count( $xml, '<row ' ) === 4, 'expected three lines plus header, with no duplicate' );
-	qa_assert( 3 === substr_count( $xml, '>ARS<' ), 'XLSX must retain ARS for each exported order line' );
+	qa_assert( false === strpos( $xml, '>ARS<' ) && false === strpos( $xml, 'Precio unitario' ), 'XLSX must exclude financial data' );
 	preg_match( '/<c r="C2".*?<\/c>/', $xml, $formula_cell );
 	qa_assert( false !== strpos( $formula_cell[0] ?? '', '&apos;=HYPERLINK' ) && false === strpos( $xml, '<f>' ), 'formula not neutralized' );
-	qa_assert( false !== strpos( $xml, 'Emitidas' ) && false !== strpos( $xml, 'Pendiente de emisión' ) && false !== strpos( $xml, 'Reserva pendiente de pago' ), 'issuance states missing' );
-	qa_assert( 1 === substr_count( $xml, str_repeat( '1', 64 ) ) && 1 === substr_count( $xml, str_repeat( '2', 64 ) )
-		&& 0 === substr_count( $xml, str_repeat( '9', 64 ) ), 'ticket identifiers duplicated or missing' );
+	qa_assert( false !== strpos( $xml, 'Pago o reserva sin verificación' ) && false !== strpos( $xml, 'Habilitadas' ), 'unverified paid fixture must not admit' );
+	qa_assert( 0 === substr_count( $xml, str_repeat( '1', 64 ) ) && 0 === substr_count( $xml, str_repeat( '2', 64 ) )
+		&& 0 === substr_count( $xml, str_repeat( '9', 64 ) ), 'unverified ticket identifiers must be hidden' );
 	qa_assert( false === strpos( $xml, 'Other' ), 'other event leaked' );
 	wp_set_current_user( 0 );
 	ob_start(); \CasaEventos\Admin\render_buyer_export( $event_id ); $hidden_form = ob_get_clean();

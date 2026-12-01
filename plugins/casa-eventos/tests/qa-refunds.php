@@ -192,7 +192,8 @@ try {
 	$reminder = Commerce\reminder_data( $order->get_id() );
 	t6_check( ! is_wp_error( $reminder ) && 2 === $reminder['groups'][0]['quantity'], 'partial reminder eligibility' );
 	$export = Commerce\export_order_rows( wc_get_order( $order->get_id() ), $event_id );
-	t6_check( 1 === count( $export ) && 2 === $export[0][7] && false === strpos( $export[0][13], (string) $rows[0]->ticket_code ), 'partial export quantity' );
+	t6_check( 1 === count( $export ) && 3 === $export[0][7] && 2 === $export[0][8]
+		&& 'SÍ' === $export[0][11] && false === strpos( $export[0][9], (string) $rows[0]->ticket_code ), 'partial export quantity' );
 	$key2 = wp_generate_uuid4();
 	$full = Commerce\request_ticket_refund( $order->get_id(), array( (int) $rows[1]->id, (int) $rows[2]->id ), $key2 );
 	t6_check( ! is_wp_error( $full ) && '200.00' === $full['amount'], 'remaining full request' );
@@ -207,7 +208,8 @@ try {
 		'T2 did not admit exactly restored capacity: ' . ( is_wp_error( $reopened ) ? $reopened->get_error_message() : wp_json_encode( $reopened ) ) );
 	t6_check( is_wp_error( Commerce\reminder_data( $order->get_id() ) ), 'full refund reminder eligible' );
 	$export = Commerce\export_order_rows( wc_get_order( $order->get_id() ), $event_id );
-	t6_check( 0 === $export[0][7] && '' === $export[0][13], 'full refund export still shows valid tickets' );
+	t6_check( 3 === $export[0][7] && 0 === $export[0][8] && '' === $export[0][9]
+		&& 'NO' === $export[0][11], 'full refund export still shows valid tickets' );
 	echo "T6 clone QA passed: HPOS; synthetic full/partial refunds; requested/unknown hold; verifier and Woo gates; concurrent/repeated confirmation; T2 restored capacity; tickets; reminder; export; audit; admin boundary.\n";
 } finally {
 	remove_filter( 'casa_eventos/verify_refund_evidence', 't6_evidence', 10 );
