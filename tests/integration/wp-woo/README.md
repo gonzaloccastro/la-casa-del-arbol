@@ -2,6 +2,12 @@
 
 ## Browser session (Windows)
 
+The Browser suite requires the two existing pinned archives plus
+`astra-4.13.0.zip` from [browser-artifacts.json](browser-artifacts.json), in the
+same artifact directory. All three hashes, versions and archive paths are
+verified before MySQL starts. Astra 4.13.0 is the parent for the repository's
+real `la-casa-del-arbol` 0.7.0 child theme; no generic fallback is used.
+
 Run from the repository root in a dedicated PowerShell terminal:
 
 ```powershell
@@ -43,16 +49,46 @@ For an automated bootstrap/HTTP/Chrome DOM/cleanup smoke:
 
 ```powershell
 $env:LCDA_QA_BROWSER_SMOKE = '1'
+$env:LCDA_QA_BROWSER_CHECKOUT = '1'
 powershell.exe -NoProfile -File .\tools\qa-mysql.ps1 -Suite Browser -PhpTimeoutSeconds 3600
 Remove-Item Env:LCDA_QA_BROWSER_SMOKE
+Remove-Item Env:LCDA_QA_BROWSER_CHECKOUT
 ```
 
 Smoke uses Chrome at its standard Program Files path and a run-owned profile; manual
 QA can use Edge or Chrome. No automation package or global installation is needed.
-The session uses the theme bundled with WordPress and a buyer shortcode page. Astra,
-the LCDA child theme and its editorial Home/Agenda configuration are not provisioned;
-this harness does not yet establish visual acceptance for those surfaces. Payment UI
-and financial completion remain outside this runtime. Do not use it for concurrency
+The suite copies and hash-checks the real child theme, activates Astra/LCDA,
+inserts the existing Home and Agenda patterns with the Lienzo template, sets a
+static Home, and creates synthetic navigation menus. Routes are `/`, `/agenda/`
+(`?mes=YYYY-MM`, `?categoria=slug`), and `/evento/{slug}/`. Checkout and buyer
+status use the existing plugin's `wp-admin/admin-post.php` handlers and CSS.
+The checkout override remains confined to this disposable router.
+
+With both smoke and checkout flags set, Node 22's built-in WebSocket drives
+Chrome through CDP inside the existing Job Object: rendered Home/Agenda/Event,
+quantity changes, real form POSTs, buyer data, pending order and buyer status,
+CSRF rejection, administrator/organizer screens and form operations, and XLSX.
+It checks overflow at desktop/mobile sizes and records console/network results.
+Page requests to external origins are blocked and reported as failures.
+Screenshots and sanitized results survive cleanup in the run-unique temporary
+`lcda-browser-evidence-{run-id}-{timestamp}` directory printed by the suite. Raw POSTs,
+cookie secrets and synthetic credentials remain inside the disposable run and
+are removed by normal cleanup. Inspect the screenshots before claiming visual
+acceptance; automated dimensions alone do not establish it. A closed-checkout
+smoke (omit `LCDA_QA_BROWSER_CHECKOUT`) runs login/HTTP checks only.
+
+During a manual session with the checkout override, create `$qaRun\browser.test`
+to run the same acceptance inside the owned Job Object without reinstalling.
+Read `browser.test.result`, `acceptance.log` and `acceptance-error.log` in that
+run directory. Each invocation has a separate evidence directory. A failed
+last invocation makes normal shutdown fail; reruns are explicit. Stop using
+`browser.stop` as above. Do not start a separate uncontained browser process.
+
+The repository supplies logos, self-hosted fonts, styles and scripts. Home and
+Instagram use the existing labelled SVG fixtures: final editorial photography
+is not supplied. Events without uploaded posters use the designed empty frame.
+Contact menus are synthetic loopback links. No new artwork is fabricated.
+Payment UI and financial completion remain outside this runtime. Do not use it for concurrency
 claims; use the existing separate-process integration suites.
 
 From the repository root, on Windows PowerShell 5.1 or newer:

@@ -160,9 +160,24 @@ try {
 		&& str_contains( $page['body'], 'ARS 200.00' ) && str_contains( $page['body'], 'ARS 30.00' )
 		&& str_contains( $page['body'], 'ARS 230.00' ) && str_contains( $page['body'], (string) $fixture['order_id'] ),
 		'real guest pending page shows frozen Woo total and order reference' );
-	http_check( ! preg_match( '/<script\b|data-decidir|name="(?:card_number|security_code|token)"|decidir\.js|<button\b/i', $page['body'] )
-		&& ! str_contains( $page['body'], $fixture['secret'] ) && ! str_contains( $page['body'], $fixture['request_key'] )
+	http_check( ! preg_match( '/<script\b|data-decidir|name="(?:card_number|security_code|token)"|decidir\.js|lcda_ticket_pay/i', $page['body'] )
+		&& ! str_contains( $page['body'], $fixture['secret'] )
 		&& 0 === http_post_count(), 'pending page exposes no card capture, token, secret or payment POST' );
+	// Buyer-status navigation requires its owner-bound request key, never the cookie secret.
+	$document = new DOMDocument();
+	@$document->loadHTML( $page['body'] );
+	$forms = $document->getElementsByTagName( 'form' );
+	$fields = array();
+	foreach ( $document->getElementsByTagName( 'input' ) as $input ) {
+		http_check( 'hidden' === $input->getAttribute( 'type' ), 'pending navigation has only hidden identity inputs' );
+		$fields[ $input->getAttribute( 'name' ) ] = $input->getAttribute( 'value' );
+	}
+	http_check( 1 === $forms->length && 'post' === strtolower( $forms->item( 0 )->getAttribute( 'method' ) )
+		&& set_url_scheme( admin_url( 'admin-post.php' ), 'https' ) === $forms->item( 0 )->getAttribute( 'action' )
+		&& 1 === $document->getElementsByTagName( 'button' )->length
+		&& $fields === array( 'action' => \CasaEventos\Commerce\BUYER_STATUS_ACTION, 'event_id' => (string) $fixture['event_id'],
+			'reservation_id' => (string) $fixture['reservation_id'], 'request_key' => $fixture['request_key'] ),
+		'pending page has exactly the buyer-status form, no payment controls' );
 	$foreign_page = http_checkout_page( $server, $fixture, array( 'cookie' => str_repeat( 'b', 64 ) ) );
 	http_check( 403 === $foreign_page['code'] && ! str_contains( $foreign_page['body'], 'ARS 230.00' ),
 		'foreign guest cookie cannot see order summary' );

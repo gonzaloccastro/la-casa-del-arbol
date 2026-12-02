@@ -1,0 +1,9 @@
+{
+  "astra": {
+    "version": "4.13.0",
+    "archive": "astra-4.13.0.zip",
+    "sha256": "b3c1015d3176060897b08e9e8f3cf6591d82ff5bca0741ca1672ab2cee2781f3",
+    "source": "https://downloads.wordpress.org/theme/astra.4.13.0.zip",
+    "root": "astra"
+  }
+}

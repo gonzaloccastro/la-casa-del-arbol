@@ -111,7 +111,7 @@ try {
         if (-not $ArtifactDir) { $ArtifactDir = Join-Path (Split-Path -Parent $repo) 'lcda-qa-artifacts' }
         $env:LCDA_QA_ARTIFACT_DIR = [IO.Path]::GetFullPath($ArtifactDir)
         $preparer = Join-Path $repo 'tests\integration\wp-woo\prepare.php'
-        $preflight = Invoke-TrackedPhp -Executable $PhpPath -Arguments ($wpPhpArgs + @($gateScript, $preparer, 'verify')) -WorkingDirectory $root -TimeoutSeconds $PhpTimeoutSeconds -Label 'Archive preflight' -GateScriptIndex $wpPhpArgs.Count
+        $preflight = Invoke-TrackedPhp -Executable $PhpPath -Arguments ($wpPhpArgs + @($gateScript, $preparer, 'verify', $Suite.ToLowerInvariant())) -WorkingDirectory $root -TimeoutSeconds $PhpTimeoutSeconds -Label 'Archive preflight' -GateScriptIndex $wpPhpArgs.Count
         if ($preflight.ExitCode -ne 0) { throw 'Pinned archive verification failed; no MySQL process was started.' }
     }
 
@@ -217,13 +217,13 @@ try {
         Write-Host 'FAULT UncertainProcess: server identity marked uncertain'
     } else {
         if ($Suite -in @('WpWoo', 'WpWooPayment', 'WpWooPaymentRace', 'WpWooPaymentHttp', 'WpWooPaymentAdmin', 'WpWooCancellation', 'WpWooRefundOps', 'WpWooDoor', 'Browser')) {
-            $extract = Invoke-TrackedPhp -Executable $PhpPath -Arguments ($wpPhpArgs + @($gateScript, $preparer, 'extract')) -WorkingDirectory $root -TimeoutSeconds $PhpTimeoutSeconds -Label 'Archive extraction' -GateScriptIndex $wpPhpArgs.Count
+            $extract = Invoke-TrackedPhp -Executable $PhpPath -Arguments ($wpPhpArgs + @($gateScript, $preparer, 'extract', $Suite.ToLowerInvariant())) -WorkingDirectory $root -TimeoutSeconds $PhpTimeoutSeconds -Label 'Archive extraction' -GateScriptIndex $wpPhpArgs.Count
             if ($extract.ExitCode -ne 0) { throw 'Verified archive extraction failed.' }
             $setup = Join-Path $repo 'tests\integration\wp-woo\setup.php'
             $wpRunner = Join-Path $repo $(if ($Suite -eq 'Browser') { 'tests\integration\wp-woo\browser.php' } elseif ($Suite -eq 'WpWooPayment') { 'tests\integration\wp-woo\payment-fixtures.php' } elseif ($Suite -eq 'WpWooPaymentRace') { 'tests\integration\wp-woo\payment-concurrency.php' } elseif ($Suite -eq 'WpWooPaymentHttp') { 'tests\integration\wp-woo\payment-http.php' } elseif ($Suite -eq 'WpWooPaymentAdmin') { 'tests\integration\wp-woo\payment-admin.php' } elseif ($Suite -eq 'WpWooCancellation') { 'tests\integration\wp-woo\cancellation.php' } elseif ($Suite -eq 'WpWooRefundOps') { 'tests\integration\wp-woo\refund-operations.php' } elseif ($Suite -eq 'WpWooDoor') { 'tests\integration\wp-woo\door.php' } else { 'tests\integration\wp-woo\run.php' })
             if ($Suite -in @('WpWooPayment', 'WpWooPaymentRace', 'WpWooPaymentHttp', 'WpWooPaymentAdmin', 'WpWooCancellation', 'WpWooRefundOps', 'WpWooDoor', 'Browser')) { $env:LCDA_QA_ORDER_STORAGE = $OrderStorage }
             foreach ($phase in @('config', 'install', 'activate')) {
-                $setupResult = Invoke-TrackedPhp -Executable $PhpPath -Arguments ($wpPhpArgs + @($gateScript, $setup, $phase)) -WorkingDirectory $root -TimeoutSeconds $PhpTimeoutSeconds -Label "WordPress $phase" -GateScriptIndex $wpPhpArgs.Count
+                $setupResult = Invoke-TrackedPhp -Executable $PhpPath -Arguments ($wpPhpArgs + @($gateScript, $setup, $phase, $Suite)) -WorkingDirectory $root -TimeoutSeconds $PhpTimeoutSeconds -Label "WordPress $phase" -GateScriptIndex $wpPhpArgs.Count
                 if ($setupResult.ExitCode -ne 0) { throw "WordPress $phase failed." }
             }
             $raceArgs = @{}

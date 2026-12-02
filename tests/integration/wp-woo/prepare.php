@@ -19,13 +19,14 @@ function qa_archive( $path, $spec, $extract_to = null ) {
 			$total += $stat['size'];
 			if ( $total > 250000000 ) { qa_fail( 'Archive exceeds extraction budget.' ); }
 		}
-		$required = 'wordpress' === $spec['root']
+		$required = 'astra' === $spec['root'] ? array( 'style.css', 'functions.php', 'header.php', 'footer.php' ) : ( 'wordpress' === $spec['root']
 			? array( 'wp-load.php', 'wp-settings.php', 'wp-admin/includes/upgrade.php', 'wp-includes/version.php' )
-			: array( 'woocommerce.php', 'readme.txt', 'includes/class-woocommerce.php', 'includes/class-wc-order.php' );
+			: array( 'woocommerce.php', 'readme.txt', 'includes/class-woocommerce.php', 'includes/class-wc-order.php' ) );
 		foreach ( $required as $relative ) { if ( ! isset( $seen[ strtolower( $spec['root'] . '/' . $relative ) ] ) ) { qa_fail( 'Missing expected archive file: ' . $relative ); } }
-		$meta_name = $spec['root'] . ( 'wordpress' === $spec['root'] ? '/wp-includes/version.php' : '/woocommerce.php' );
+		$meta_name = $spec['root'] . ( 'astra' === $spec['root'] ? '/style.css' : ( 'wordpress' === $spec['root'] ? '/wp-includes/version.php' : '/woocommerce.php' ) );
 		$metadata = $zip->getFromName( $meta_name );
 		$pattern = 'wordpress' === $spec['root'] ? '/\$wp_version\s*=\s*\'([^\']+)\'/' : '/^\s*\*\s*Version:\s*([^\s]+)\s*$/m';
+		if ( 'astra' === $spec['root'] ) { $pattern = '/^Version:\s*([^\s]+)\s*$/m'; }
 		if ( ! is_string( $metadata ) || ! preg_match( $pattern, $metadata, $match ) || $match[1] !== $spec['version'] ) { qa_fail( 'Archive executable version mismatch.' ); }
 		if ( 'woocommerce' === $spec['root'] ) {
 			$readme = $zip->getFromName( 'woocommerce/readme.txt' );
@@ -52,30 +53,36 @@ function qa_archive( $path, $spec, $extract_to = null ) {
 try {
 	if ( ! extension_loaded( 'zip' ) ) { qa_fail( 'PHP zip extension missing.' ); }
 	$manifest = json_decode( file_get_contents( __DIR__ . '/artifacts.json' ), true, 512, JSON_THROW_ON_ERROR );
+	$browser = 'browser' === ( $argv[2] ?? '' );
+	if ( $browser ) { $manifest += json_decode( file_get_contents( __DIR__ . '/browser-artifacts.json' ), true, 512, JSON_THROW_ON_ERROR ); }
 	$artifacts = getenv( 'LCDA_QA_ARTIFACT_DIR' );
 	if ( ! is_dir( $artifacts ) ) { qa_fail( 'Artifact directory unavailable.' ); }
 	$mode = $argv[1]; $root = getenv( 'LCDA_QA_ROOT' );
 	if ( 'extract' === $mode && ( ! $root || ! is_dir( $root ) || trim( (string) @file_get_contents( $root . '/owner.id' ) ) !== getenv( 'LCDA_TEST_ID' ) ) ) { qa_fail( 'Execution root identity mismatch.' ); }
 	foreach ( $manifest as $name => $spec ) {
-		$target = 'extract' === $mode ? $root . ( 'wordpress' === $name ? '/site' : '/site/wordpress/wp-content/plugins' ) : null;
+		$target = 'extract' === $mode ? $root . ( 'wordpress' === $name ? '/site' : ( 'astra' === $name ? '/site/wordpress/wp-content/themes' : '/site/wordpress/wp-content/plugins' ) ) : null;
 		if ( $target && ! is_dir( $target ) && ! mkdir( $target, 0700, true ) ) { qa_fail( 'Cannot create extraction directory.' ); }
 		qa_archive( $artifacts . '/' . $spec['archive'], $spec, $target );
 		echo "VERIFIED $name $spec[version] $spec[sha256]\n";
 	}
 	if ( 'extract' === $mode ) {
 		$site = $root . '/site/wordpress';
-		$source = dirname( __DIR__, 3 ) . '/plugins/casa-eventos';
-		$destination = $site . '/wp-content/plugins/casa-eventos';
-		if ( is_dir( $destination ) || ! mkdir( $destination, 0700, true ) ) { qa_fail( 'Plugin destination exists or cannot be created.' ); }
-		$iterator = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $source, FilesystemIterator::SKIP_DOTS ), RecursiveIteratorIterator::SELF_FIRST );
-		$count = 0;
-		foreach ( $iterator as $file ) {
-			if ( $file->isLink() ) { qa_fail( 'Plugin source contains a link.' ); }
-			$relative = substr( $file->getPathname(), strlen( $source ) + 1 ); $to = $destination . '/' . $relative;
-			if ( $file->isDir() ) { if ( ! is_dir( $to ) && ! mkdir( $to, 0700, true ) ) { qa_fail( 'Cannot create plugin directory.' ); } }
-			elseif ( $file->isFile() ) { if ( ! copy( $file->getPathname(), $to ) || ! hash_equals( hash_file( 'sha256', $file->getPathname() ), hash_file( 'sha256', $to ) ) ) { qa_fail( 'Plugin copy hash mismatch.' ); } $count++; }
-			else { qa_fail( 'Unexpected plugin source entry.' ); }
+		$copies = array( 'plugins/casa-eventos' );
+		if ( $browser ) { $copies[] = 'themes/la-casa-del-arbol'; }
+		foreach ( $copies as $copy ) {
+			$source = dirname( __DIR__, 3 ) . '/' . $copy;
+			$destination = $site . '/wp-content/' . $copy;
+			if ( is_dir( $destination ) || ! mkdir( $destination, 0700, true ) ) { qa_fail( 'Copy destination exists or cannot be created.' ); }
+			$iterator = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $source, FilesystemIterator::SKIP_DOTS ), RecursiveIteratorIterator::SELF_FIRST );
+			$count = 0;
+			foreach ( $iterator as $file ) {
+				if ( $file->isLink() ) { qa_fail( 'Copy source contains a link.' ); }
+				$relative = substr( $file->getPathname(), strlen( $source ) + 1 ); $to = $destination . '/' . $relative;
+				if ( $file->isDir() ) { if ( ! is_dir( $to ) && ! mkdir( $to, 0700, true ) ) { qa_fail( 'Cannot create copy directory.' ); } }
+				elseif ( $file->isFile() ) { if ( ! copy( $file->getPathname(), $to ) || ! hash_equals( hash_file( 'sha256', $file->getPathname() ), hash_file( 'sha256', $to ) ) ) { qa_fail( 'Copy hash mismatch.' ); } $count++; }
+				else { qa_fail( 'Unexpected copy source entry.' ); }
+			}
+			echo "VERIFIED $copy copy $count files\n";
 		}
-		echo "VERIFIED plugin copy $count files\n";
 	}
 } catch ( Throwable $error ) { fwrite( STDERR, 'FAIL ' . $error->getMessage() . "\n" ); exit( 1 ); }

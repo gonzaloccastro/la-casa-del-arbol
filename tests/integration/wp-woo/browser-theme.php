@@ -1,0 +1,35 @@
+<?php
+/** Synthetic editorial configuration using the existing theme patterns, never a substitute design. */
+qa_payment_result( \CasaEventos\Core\save_event( $fixture['event_id'], array( 'listed' => true, 'featured' => true ) ), 'fixture visible on Home and Agenda' );
+\CasaEventos\Commerce\release( $fixture['event_id'] );
+$pages = array();
+foreach ( array( 'agenda' => 'Agenda', 'home' => 'Home' ) as $slug => $title ) {
+	ob_start(); require get_stylesheet_directory() . '/patterns/' . $slug . '.php'; $content = ob_get_clean();
+	$id = wp_insert_post( array( 'post_type' => 'page', 'post_status' => 'publish', 'post_title' => $title,
+		'post_name' => $slug, 'post_content' => wp_slash( $content ), 'page_template' => 'page-templates/canvas.php' ), true );
+	qa_payment_check( ! is_wp_error( $id ) && $id > 0, 'real ' . $title . ' pattern provisioned' );
+	$pages[ $slug ] = $id;
+}
+update_option( 'show_on_front', 'page' );
+update_option( 'page_on_front', $pages['home'] );
+update_option( 'blogname', 'La Casa del Árbol — QA' );
+update_option( 'blog_public', 0 );
+$locations = array();
+foreach ( array( 'lcda-primary', 'lcda-footer', 'lcda-contact', 'lcda-cta' ) as $location ) {
+	$menu = wp_create_nav_menu( 'QA ' . $location );
+	qa_payment_check( ! is_wp_error( $menu ), 'menu ' . $location );
+	$locations[ $location ] = $menu;
+	$items = in_array( $location, array( 'lcda-primary', 'lcda-footer' ), true )
+		? array( 'Inicio' => home_url( '/' ), 'Agenda' => get_permalink( $pages['agenda'] ) )
+		: array( 'Contacto QA (sin envío)' => home_url( '/#contacto-qa' ) );
+	foreach ( $items as $label => $link ) {
+		$result = wp_update_nav_menu_item( $menu, 0, array( 'menu-item-title' => $label, 'menu-item-url' => $link,
+			'menu-item-type' => 'custom', 'menu-item-status' => 'publish' ) );
+		qa_payment_check( ! is_wp_error( $result ), 'synthetic navigation item' );
+	}
+}
+set_theme_mod( 'nav_menu_locations', $locations );
+flush_rewrite_rules( false );
+qa_payment_check( str_starts_with( get_permalink( $fixture['event_id'] ), home_url( '/evento/' ) ), 'Event manifest uses production-intended pretty route' );
+return array( 'home' => home_url( '/' ), 'agenda' => get_permalink( $pages['agenda'] ),
+	'agenda_month' => substr( $fixture['event']->start_local(), 0, 7 ) );

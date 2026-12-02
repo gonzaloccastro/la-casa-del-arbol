@@ -41,7 +41,7 @@ add_filter( 'pre_wp_mail', static function () { return true; }, PHP_INT_MAX );
 add_filter( 'pre_schedule_event', static function () { return false; }, PHP_INT_MAX );
 add_filter( 'pre_reschedule_event', static function () { return false; }, PHP_INT_MAX );
 add_filter( 'automatic_updater_disabled', '__return_true', PHP_INT_MAX );
-add_filter( 'pre_site_transient_update_core', static function () { return (object) array( 'updates' => array() ); }, PHP_INT_MAX );
+add_filter( 'pre_site_transient_update_core', static function () { return (object) array( 'updates' => array(), 'version_checked' => wp_get_wp_version(), 'last_checked' => time() ); }, PHP_INT_MAX );
 add_filter( 'pre_site_transient_update_plugins', static function () { return (object) array( 'response' => array() ); }, PHP_INT_MAX );
 PHP;
 		qa_setup_check( false !== file_put_contents( $mu . '/qa-offline.php', $blocker, LOCK_EX ), 'Cannot create offline guard.' );
@@ -59,6 +59,8 @@ PHP;
 		update_option( 'woocommerce_currency', 'ARS' );
 		update_option( 'woocommerce_price_num_decimals', '2' );
 		update_option( 'woocommerce_calc_taxes', 'no' );
+		// Set this before the next bootstrap registers the Event post type's rewrite rules.
+		if ( 'Browser' === ( $argv[2] ?? '' ) ) { update_option( 'permalink_structure', '/%postname%/' ); }
 		echo "PASS WordPress installed, ARS, two decimals, taxes disabled\n";
 	} else {
 		require_once ABSPATH . 'wp-admin/includes/plugin.php';
@@ -76,5 +78,9 @@ PHP;
 			update_option( 'woocommerce_custom_orders_table_enabled', 'Hpos' === $storage ? 'yes' : 'no' );
 		}
 		echo "PASS WooCommerce 11.2.0 and Casa Eventos activated\n";
+		if ( 'Browser' === ( $argv[2] ?? '' ) ) {
+			qa_setup_check( wp_get_theme( 'astra' )->exists() && wp_get_theme( 'la-casa-del-arbol' )->exists(), 'Real theme and Astra required.' );
+			switch_theme( 'la-casa-del-arbol' );
+		}
 	}
 } catch ( Throwable $error ) { fwrite( STDERR, 'FAIL setup: ' . $error->getMessage() . "\n" ); exit( 1 ); }
