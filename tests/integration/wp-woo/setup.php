@@ -60,7 +60,10 @@ PHP;
 		update_option( 'woocommerce_price_num_decimals', '2' );
 		update_option( 'woocommerce_calc_taxes', 'no' );
 		// Set this before the next bootstrap registers the Event post type's rewrite rules.
-		if ( 'Browser' === ( $argv[2] ?? '' ) ) { update_option( 'permalink_structure', '/%postname%/' ); }
+		if ( 'Browser' === ( $argv[2] ?? '' ) ) {
+			update_option( 'permalink_structure', '/%postname%/' );
+			update_option( 'WPLANG', 'es_AR' );
+		}
 		echo "PASS WordPress installed, ARS, two decimals, taxes disabled\n";
 	} else {
 		require_once ABSPATH . 'wp-admin/includes/plugin.php';

@@ -126,6 +126,16 @@ async function main() {
   for (const [name, url, selector] of [['home', manifest.home, '.lcda-hero'], ['agenda', manifest.agenda + '?mes=' + manifest.agenda_month, '.lcda-event-card'], ['event', manifest.event, '.casa-ticket-selector']]) {
     await navigate(url, selector);
     check(await evaluate(`!!document.querySelector('link[href*="la-casa-del-arbol/assets/css/"]')`), name + ' uses real theme CSS');
+    check(await evaluate(`document.documentElement.lang === 'es-AR'`), name + ' renders with es_AR locale');
+    if (name === 'agenda') {
+      const month = new Intl.DateTimeFormat('es-AR', { month: 'long', timeZone: 'UTC' }).format(new Date(manifest.agenda_month + '-15T12:00:00Z'));
+      check(await evaluate(`document.querySelector('h1').textContent.toLocaleLowerCase('es-AR').includes(${JSON.stringify(month)})`), 'Agenda renders the Spanish month');
+    }
+    if (name === 'event') {
+      check(await evaluate(`(() => { const time = document.querySelector('.lcda-event-detail time');
+        const day = new Intl.DateTimeFormat('es-AR', { weekday: 'long', timeZone: 'America/Argentina/Buenos_Aires' }).format(new Date(time.dateTime));
+        return time.textContent.toLocaleLowerCase('es-AR').includes(day); })()`), 'Event renders the Spanish weekday');
+    }
     await capture(name, 1440); await capture(name, 390);
     if (name === 'home') {
       await click('[data-lcda-menu-open]'); check(await evaluate(`document.querySelector('#lcda-mobile-menu').open`), 'mobile menu opens');

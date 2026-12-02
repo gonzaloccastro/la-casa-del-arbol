@@ -3,10 +3,15 @@
 ## Browser session (Windows)
 
 The Browser suite requires the two existing pinned archives plus
-`astra-4.13.0.zip` from [browser-artifacts.json](browser-artifacts.json), in the
-same artifact directory. All three hashes, versions and archive paths are
-verified before MySQL starts. Astra 4.13.0 is the parent for the repository's
+`astra-4.13.0.zip` and `wordpress-7.1.2-es_AR.zip` from
+[browser-artifacts.json](browser-artifacts.json), in the
+same artifact directory. The archives are pinned by SHA-256 and verified
+before MySQL starts. Astra 4.13.0 is the parent for the repository's
 real `la-casa-del-arbol` 0.7.0 child theme; no generic fallback is used.
+The Browser installation sets `WPLANG=es_AR` and copies only the four known `.mo`
+catalogs from the official core language pack; it does not execute PHP from that
+pack or download translations at runtime. The theme already uses `wp_date()`.
+The regression checks Spanish month/weekday formatting and rendered page locale.
 
 Run from the repository root in a dedicated PowerShell terminal:
 
@@ -90,6 +95,11 @@ is not supplied. Events without uploaded posters use the designed empty frame.
 Contact menus are synthetic loopback links. No new artwork is fabricated.
 Payment UI and financial completion remain outside this runtime. Do not use it for concurrency
 claims; use the existing separate-process integration suites.
+
+The historical “Solicitud inválida” report remains unresolved without its original
+request/session trace. The valid browser journey must pass, while altered HMAC
+and changed-session requests must return 403. Those negative controls reproduce
+the message but do not establish the cause of the historical incident.
 
 From the repository root, on Windows PowerShell 5.1 or newer:
 

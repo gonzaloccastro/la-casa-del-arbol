@@ -5,5 +5,11 @@
     "sha256": "b3c1015d3176060897b08e9e8f3cf6591d82ff5bca0741ca1672ab2cee2781f3",
     "source": "https://downloads.wordpress.org/theme/astra.4.13.0.zip",
     "root": "astra"
+  },
+  "wordpress-es_AR": {
+    "version": "7.1.2",
+    "archive": "wordpress-7.1.2-es_AR.zip",
+    "sha256": "202d4d169dd1d907147b5cf380bfb749b0cdef84c803a8a8a54f7285864d2bb0",
+    "source": "https://downloads.wordpress.org/translation/core/7.1.2/es_AR.zip"
   }
 }

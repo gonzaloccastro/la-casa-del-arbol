@@ -1,5 +1,8 @@
 <?php
 /** Synthetic editorial configuration using the existing theme patterns, never a substitute design. */
+qa_payment_check( 'es_AR' === get_locale(), 'Browser WordPress locale is es_AR' );
+qa_payment_check( 'Sábado 05/09' === lcda_event_day( new DateTimeImmutable( '2026-09-05 12:00:00', new DateTimeZone( 'America/Argentina/Buenos_Aires' ) ) )
+	&& 'Septiembre' === lcda_agenda_month_label( '2026-09', '2026-09' ), 'real theme formats Spanish weekday and month through WordPress catalogs' );
 qa_payment_result( \CasaEventos\Core\save_event( $fixture['event_id'], array( 'listed' => true, 'featured' => true ) ), 'fixture visible on Home and Agenda' );
 \CasaEventos\Commerce\release( $fixture['event_id'] );
 $pages = array();

@@ -3,6 +3,22 @@
 if ( PHP_SAPI !== 'cli' || ! in_array( $argv[1] ?? '', array( 'verify', 'extract' ), true ) ) { exit( 2 ); }
 
 function qa_fail( $message ) { throw new RuntimeException( $message ); }
+/** Read only the four known binary catalogs; never extract paths or execute PHP from the language pack. */
+function qa_language_archive( $path, $spec, $destination = null ) {
+	if ( ! is_file( $path ) || ! hash_equals( $spec['sha256'], hash_file( 'sha256', $path ) ) ) { qa_fail( 'Missing or modified archive: ' . $spec['archive'] ); }
+	$zip = new ZipArchive();
+	if ( true !== $zip->open( $path, ZipArchive::RDONLY ) ) { qa_fail( 'Cannot open language archive.' ); }
+	try {
+		foreach ( array( 'es_AR.mo', 'admin-es_AR.mo', 'admin-network-es_AR.mo', 'continents-cities-es_AR.mo' ) as $name ) {
+			$stat = $zip->statName( $name );
+			if ( ! $stat || $stat['size'] > 2000000 ) { qa_fail( 'Missing or oversized language catalog.' ); }
+			$content = $zip->getFromName( $name );
+			if ( false === $content || strlen( $content ) !== $stat['size'] || ! str_contains( $content, 'Language: es_AR' ) ) { qa_fail( 'Invalid es_AR catalog.' ); }
+			if ( null !== $destination && false === file_put_contents( $destination . '/' . $name, $content, LOCK_EX ) ) { qa_fail( 'Cannot write language catalog.' ); }
+		}
+		if ( ! hash_equals( $spec['sha256'], hash_file( 'sha256', $path ) ) ) { qa_fail( 'Language archive changed during verification.' ); }
+	} finally { $zip->close(); }
+}
 function qa_archive( $path, $spec, $extract_to = null ) {
 	if ( ! is_file( $path ) || ! hash_equals( $spec['sha256'], hash_file( 'sha256', $path ) ) ) { qa_fail( 'Missing or modified archive: ' . $spec['archive'] ); }
 	$zip = new ZipArchive();
@@ -60,6 +76,14 @@ try {
 	$mode = $argv[1]; $root = getenv( 'LCDA_QA_ROOT' );
 	if ( 'extract' === $mode && ( ! $root || ! is_dir( $root ) || trim( (string) @file_get_contents( $root . '/owner.id' ) ) !== getenv( 'LCDA_TEST_ID' ) ) ) { qa_fail( 'Execution root identity mismatch.' ); }
 	foreach ( $manifest as $name => $spec ) {
+		if ( 'wordpress-es_AR' === $name ) {
+			if ( $spec['version'] !== $manifest['wordpress']['version'] ) { qa_fail( 'Language pack WordPress version mismatch.' ); }
+			$target = 'extract' === $mode ? $root . '/site/wordpress/wp-content/languages' : null;
+			if ( $target && ! is_dir( $target ) && ! mkdir( $target, 0700, true ) ) { qa_fail( 'Cannot create language directory.' ); }
+			qa_language_archive( $artifacts . '/' . $spec['archive'], $spec, $target );
+			echo "VERIFIED $name $spec[version] $spec[sha256]\n";
+			continue;
+		}
 		$target = 'extract' === $mode ? $root . ( 'wordpress' === $name ? '/site' : ( 'astra' === $name ? '/site/wordpress/wp-content/themes' : '/site/wordpress/wp-content/plugins' ) ) : null;
 		if ( $target && ! is_dir( $target ) && ! mkdir( $target, 0700, true ) ) { qa_fail( 'Cannot create extraction directory.' ); }
 		qa_archive( $artifacts . '/' . $spec['archive'], $spec, $target );
