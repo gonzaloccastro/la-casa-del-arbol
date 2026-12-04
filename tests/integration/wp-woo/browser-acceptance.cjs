@@ -64,12 +64,25 @@ async function fill(values) {
 }
 async function capture(name, width) {
   await call('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 768 });
+  await evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+  // Load below-fold and horizontal-rail images before full-page evidence.
+  await evaluate(`Promise.all(Array.from(document.images, img => { img.loading = 'eager'; return img.decode().catch(() => {}); }))`);
   await evaluate('document.fonts.ready'); await delay(150);
   const metrics = await evaluate(`({width:innerWidth, scroll:document.documentElement.scrollWidth, h1:document.querySelectorAll('h1').length,
     fonts:document.fonts.status, title:document.title, bodyFont:getComputedStyle(document.body).fontFamily})`);
   check(metrics.scroll <= metrics.width, name + ' no horizontal overflow at ' + width);
-  const shot = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
-  fs.writeFileSync(path.join(evidence, name + '-' + width + '.png'), Buffer.from(shot.data, 'base64'));
+  if (name.startsWith('agenda')) check(await evaluate(`getComputedStyle(document.querySelector('.lcda-event-grid--agenda')).columnCount === '${width < 768 ? 1 : 3}'`), name + ' responsive column count at ' + width);
+  check(await evaluate(`Array.from(document.images).every(img => img.complete && img.naturalWidth > 0)`), name + ' images loaded at ' + width);
+  // Native viewport tiles avoid Chrome full-page capture changing responsive
+  // layout/rasterization. Preserve the 900px viewport; overlap tiles by 100px.
+  const height = await evaluate('document.documentElement.scrollHeight');
+  for (let y = 0, part = 0; y < height; y += 800, part++) {
+    await evaluate(`window.scrollTo({left:0, top:${y}, behavior:'instant'}); new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+    await delay(150);
+    const shot = await call('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    fs.writeFileSync(path.join(evidence, name + '-' + width + (part ? '-part' + (part + 1) : '') + '.png'), Buffer.from(shot.data, 'base64'));
+  }
+  await evaluate(`window.scrollTo({left:0, top:0, behavior:'instant'})`);
   fs.writeFileSync(path.join(evidence, name + '-' + width + '.json'), JSON.stringify(metrics, null, 2));
 }
 async function login(user) {
@@ -128,6 +141,7 @@ async function main() {
     check(await evaluate(`!!document.querySelector('link[href*="la-casa-del-arbol/assets/css/"]')`), name + ' uses real theme CSS');
     check(await evaluate(`document.documentElement.lang === 'es-AR'`), name + ' renders with es_AR locale');
     if (name === 'agenda') {
+      check(await evaluate(`document.querySelectorAll('.lcda-event-card--full').length === 6 && document.querySelectorAll('.lcda-filter-chip').length === 6`), 'Agenda has six events across five cultural categories');
       const month = new Intl.DateTimeFormat('es-AR', { month: 'long', timeZone: 'UTC' }).format(new Date(manifest.agenda_month + '-15T12:00:00Z'));
       check(await evaluate(`document.querySelector('h1').textContent.toLocaleLowerCase('es-AR').includes(${JSON.stringify(month)})`), 'Agenda renders the Spanish month');
     }
@@ -142,14 +156,26 @@ async function main() {
       await call('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
       await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
       await until(`!document.querySelector('#lcda-mobile-menu').open`);
-      check(await evaluate(`document.querySelectorAll('.lcda-event-card').length > 0`), 'featured event appears on Home');
+      check(await evaluate(`document.querySelectorAll('.lcda-event-card--featured').length === 4`), 'four featured events appear on Home');
       await click('a[href="' + manifest.agenda + '"]', `!!document.querySelector('.lcda-agenda-header')`);
       check(true, 'Home navigation opens the real Agenda');
     } else if (name === 'agenda') {
-      await click('a[href="' + manifest.event + '"]', `!!document.querySelector('.lcda-event-detail')`);
+      await click('a[href="' + manifest.visual_events[0].url + '"]', `!!document.querySelector('.lcda-event-detail')`);
       check(true, 'Agenda card opens the real Event template');
+      await click('.lcda-back-link a', `!!document.querySelector('.lcda-agenda-header')`);
+      check(await evaluate(`document.querySelectorAll('.lcda-event-card--full').length === 6`), 'Event back link restores its Agenda month');
     }
   }
+  for (const [name, url, selector] of [
+    ['event-long-title', manifest.visual_events[2].url, '.lcda-event-detail'],
+    ['agenda-one-event', manifest.one_event_agenda, '.lcda-event-card--full']
+  ]) {
+    await navigate(url, selector);
+    if (name === 'agenda-one-event') check(await evaluate(`document.querySelectorAll('.lcda-event-card--full').length === 1 && document.querySelector('.lcda-filter-chip.is-active').textContent.trim() === 'Cine'`), 'Cine filter isolates the one-event edge case');
+    else check(await evaluate(`document.querySelector('h1').textContent === ${JSON.stringify(manifest.visual_events[2].title)}`), 'long title is rendered in full');
+    await capture(name, 1440); await capture(name, 390);
+  }
+  await navigate(manifest.event, '.casa-ticket-selector');
   const quantity = 'lines[' + manifest.type_id + ']';
   await fill({ [quantity]: '2' });
   check(await evaluate(`document.querySelector('[data-casa-ticket-total]').textContent.includes('200')`), 'quantity update computes ARS 200 display');

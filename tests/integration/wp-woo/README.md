@@ -89,10 +89,37 @@ run directory. Each invocation has a separate evidence directory. A failed
 last invocation makes normal shutdown fail; reruns are explicit. Stop using
 `browser.stop` as above. Do not start a separate uncontained browser process.
 
-The repository supplies logos, self-hosted fonts, styles and scripts. Home and
-Instagram use the existing labelled SVG fixtures: final editorial photography
-is not supplied. Events without uploaded posters use the designed empty frame.
-Contact menus are synthetic loopback links. No new artwork is fabricated.
+The repository supplies approved logos, self-hosted fonts, styles and scripts.
+`browser-content.php` adds six synthetic cultural events in the next calendar
+month (Buenos Aires time), on days 3, 7, 12, 18, 22 and 26, with varied times,
+descriptions, title lengths and five categories. The first four are featured.
+The manifest's `agenda_month` selects that month; the default Agenda still shows
+the current month by contract. `visual_events` lists the six exact event URLs.
+`one_event_agenda` selects Cine, with exactly one card; the third event exercises
+a long title on Home, Agenda, Single and related cards.
+
+Original geometric illustrations are generated with the runtime's existing GD
+extension and uploaded through WordPress: six posters in 4:5, 1:1, 2:3 and 4:3
+ratios, plus five landscape hero slides. They are temporary QA artwork, not
+approved editorial photography, and use no external images or fonts. The Home
+pattern's hero URLs are replaced only in the disposable page content. Instagram
+retains its labelled SVG placeholders. No theme source or CSS is changed.
+
+The original commerce events stay unlisted, with their identities, dates, stock,
+reservations and pending-order snapshots intact. The buyer event receives only
+a poster and description; its synthetic title and ARS 100 price remain explicit.
+Contact menus are synthetic loopback links. Generated uploads, database data and
+credentials live only in the owned temporary runtime and never enter Git.
+
+The acceptance captures Home, six-event Agenda, buyer Single, long-title Single,
+one-event filtered Agenda, checkout, pending order and buyer status at 1440 and
+390 pixels. Captures are native 900px-high viewport tiles with 100px overlap:
+`{page}-{width}.png`, then `-part2.png`, `-part3.png`, etc. This avoids Chrome's
+full-page capture changing responsive layout or leaving masonry images blank.
+It waits for all page images to decode before capturing and checks
+image loading, exact event/category counts, navigation and horizontal overflow.
+The existing buyer and operator smoke remains the financial-closure regression;
+no provider transaction or payment dispatch is added.
 Payment UI and financial completion remain outside this runtime. Do not use it for concurrency
 claims; use the existing separate-process integration suites.
 
