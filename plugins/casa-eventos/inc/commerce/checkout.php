@@ -446,8 +446,8 @@ function checkout_selector_shortcode( $attributes ) {
 			<output data-casa-ticket-total aria-live="polite">Elegí una cantidad para ver el total.</output>
 		</div>
 		<p class="casa-ticket-selector__feedback" data-casa-ticket-feedback aria-live="polite"></p>
-		<button class="lcda-btn casa-ticket-selector__submit" type="submit">Continuar al checkout</button>
-		<noscript><p>El total se mostrará al activar JavaScript; el servidor verificará precio y cupo antes de reservar.</p></noscript>
+		<button class="lcda-btn casa-ticket-selector__submit" type="submit">Reservar entradas</button>
+		<noscript><p>Podés elegir tus entradas y continuar. En el siguiente paso verás el total con el cargo de servicio.</p></noscript>
 	</form>
 	<?php
 	return ob_get_clean();
@@ -469,19 +469,39 @@ function checkout_guest_form( $event_id, $reservation, $request_key, $secret ) {
 	if ( is_wp_error( $row ) || ! $row || ! hash_equals( (string) $row->session_hash, checkout_session_hash( $secret ) ) ) {
 		wp_die( 'No se puede verificar la reserva.', '', array( 'response' => 403 ) );
 	}
-	$pricing = pricing_from_snapshot( json_decode( (string) $row->snapshot, true ), json_decode( (string) $row->quantities, true ) );
+	$snapshot = json_decode( (string) $row->snapshot, true );
+	$lines = json_decode( (string) $row->quantities, true );
+	$pricing = pricing_from_snapshot( $snapshot, $lines );
 	if ( is_wp_error( $pricing ) ) { wp_die( esc_html( $pricing->get_error_message() ), '', array( 'response' => 400 ) ); }
+	$event_snapshot = $snapshot['_event'] ?? array();
+	$start = Core\gmt_datetime( $event_snapshot['start_gmt'] ?? '' );
+	try { $timezone = new \DateTimeZone( $event_snapshot['timezone'] ?? '' ); }
+	catch ( \Exception $exception ) { $timezone = null; }
+	if ( ! $start || ! $timezone || empty( $event_snapshot['title'] ) ) {
+		wp_die( 'No se puede verificar el resumen de la reserva.', '', array( 'response' => 400 ) );
+	}
 	$nonce = checkout_csrf( 'submit:' . $reservation['id'], $event_id, $request_key, $secret );
 	checkout_document_start( 'Datos de compra' );
 	?>
 	<a class="casa-checkout-page__back" href="<?php echo esc_url( get_permalink( $event_id ) ); ?>">← Volver al evento</a>
 	<h1>Datos de compra</h1>
-	<p class="casa-checkout-page__notice">Tu reserva vence el <?php echo esc_html( wp_date( 'd/m/Y \a \l\a\s H:i', $reservation['expires_at'], wp_timezone() ) ); ?>.</p>
+	<p class="casa-checkout-page__notice">Tu reserva es temporal y el pago todavía no está confirmado. Vence el <?php echo esc_html( wp_date( 'd/m/Y \a \l\a\s H:i', (int) $row->expires_at, $timezone ) ); ?> (hora del evento). Si vence, volvé al evento para consultar la disponibilidad.</p>
+	<section class="casa-checkout-page__summary" aria-label="Resumen de tu reserva">
+		<h2>Resumen de tu reserva</h2>
+		<p><strong><?php echo esc_html( $event_snapshot['title'] ); ?></strong><br>
+		<time datetime="<?php echo esc_attr( wp_date( 'c', $start->getTimestamp(), $timezone ) ); ?>"><?php echo esc_html( wp_date( 'd/m/Y \a \l\a\s H:i', $start->getTimestamp(), $timezone ) ); ?></time> (hora del evento)</p>
+		<ul>
+			<?php foreach ( $lines as $type_id => $quantity ) : ?>
+				<li><?php echo esc_html( $snapshot[ $type_id ]['name'] ); ?> — Cantidad: <?php echo esc_html( $quantity ); ?></li>
+			<?php endforeach; ?>
+		</ul>
 	<div class="casa-checkout-page__pricing">
 		<p><span>Subtotal de entradas</span><span><?php echo esc_html( 'ARS ' . ars_amount( $pricing['base'] ) ); ?></span></p>
 		<p><span>Cargo de servicio (<?php echo esc_html( $pricing['percent'] ); ?>%)</span><span><?php echo esc_html( 'ARS ' . ars_amount( $pricing['fee'] ) ); ?></span></p>
-		<p><strong>Total a pagar</strong><strong><?php echo esc_html( 'ARS ' . ars_amount( $pricing['total'] ) ); ?></strong></p>
+		<p><strong>Total de tu reserva</strong><strong><?php echo esc_html( 'ARS ' . ars_amount( $pricing['total'] ) ); ?></strong></p>
 	</div>
+	</section>
+	<p>Este total se mantiene durante tu reserva. Prueba QA: el pago online no está habilitado; guardar tus datos no confirma la compra ni emite entradas.</p>
 	<form class="casa-checkout-form" method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 		<input type="hidden" name="action" value="lcda_ticket_submit">
 		<input type="hidden" name="event_id" value="<?php echo esc_attr( $event_id ); ?>">
@@ -493,7 +513,7 @@ function checkout_guest_form( $event_id, $reservation, $request_key, $secret ) {
 		<label>Email <input type="email" name="email" autocomplete="email" required maxlength="254"></label>
 		<label>Teléfono <input type="tel" name="phone" autocomplete="tel" required maxlength="40"></label>
 		<label class="casa-checkout-form__consent"><input type="checkbox" name="newsletter" value="1"> Quiero recibir novedades de La Casa</label>
-		<button type="submit">Crear pedido pendiente</button>
+		<button type="submit">Guardar mis datos (QA, sin pago)</button>
 	</form>
 	<?php checkout_document_end();
 }

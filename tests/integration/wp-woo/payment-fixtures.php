@@ -10,6 +10,23 @@ require __DIR__ . '/payment-fixture-shared.php';
 try {
     extract( qa_payment_fixture(), EXTR_OVERWRITE );
     global $wpdb;
+	// Presentation reads the owned reservation, not posted amounts or current settings.
+	$row = \CasaEventos\Commerce\reservation_by_id( $event_id, $reservation_id );
+	$_POST['total'] = '0.01';
+	update_option( \CasaEventos\Commerce\SERVICE_CHARGE_OPTION, '99.00' );
+	ob_start();
+	\CasaEventos\Commerce\checkout_guest_form( $event_id, array( 'id' => $reservation_id, 'expires_at' => 0 ), $request_key, $secret );
+	$html = ob_get_clean();
+	update_option( \CasaEventos\Commerce\SERVICE_CHARGE_OPTION, '15.00' );
+	unset( $_POST['total'] );
+	foreach ( array( 'Disposable payment QA event', 'General', 'Cantidad: 2', 'ARS 200.00', 'ARS 30.00', 'ARS 230.00', '15.00%', 'QA, sin pago',
+		wp_date( 'd/m/Y \a \l\a\s H:i', (int) $row->expires_at, new DateTimeZone( $event->timezone() ) ) ) as $text ) {
+		qa_payment_check( false !== strpos( $html, $text ), 'buyer summary includes frozen ' . $text );
+	}
+	foreach ( array( $secret, $row->session_hash, 'buyer@example.invalid', '_lcda_ticket_artist_allocation', 'ARS 0.01', '99.00%', 'Continuar al pago' ) as $private ) {
+		qa_payment_check( false === strpos( $html, $private ), 'buyer summary excludes private data and untrusted amounts' );
+	}
+	qa_payment_check( strpos( $html, 'Resumen de tu reserva' ) < strpos( $html, '<form' ), 'summary precedes buyer form' );
 	$replay = qa_payment_result( \CasaEventos\Commerce\prepare_payment_attempt(
 		$event_id, $reservation_id, $request_key, $secret, $attempt_key ), 'same-key attempt replayed' );
 	qa_payment_check( $replay['replayed'] && $replay['id'] === $attempt['id']

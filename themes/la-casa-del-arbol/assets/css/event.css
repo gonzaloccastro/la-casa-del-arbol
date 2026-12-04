@@ -49,6 +49,24 @@ body .lcda-event-main .lcda-back-link + * {
 		--lcda-section-space-top: var(--lcda-space-40);
 	}
 
+	/* Keep one copy of the content and selector; place the poster after metadata. */
+	body .lcda-event-main .lcda-event-detail {
+		gap: 0;
+	}
+
+	.lcda-event-main .lcda-event-detail__info {
+		display: contents;
+	}
+
+	body .lcda-event-main .lcda-event-detail__poster {
+		order: 1;
+		margin-block-start: var(--lcda-space-30);
+	}
+
+	.lcda-event-main .lcda-event-detail__info > :is(.lcda-event-detail__description, .lcda-event-detail__secondary, .lcda-ticket-types, .lcda-event-cta, .lcda-event-status) {
+		order: 2;
+	}
+
 	body .lcda-event-main .lcda-back-link + * {
 		margin-block-start: 20px;
 	}

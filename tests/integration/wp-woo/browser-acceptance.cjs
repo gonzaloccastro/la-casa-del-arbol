@@ -73,6 +73,18 @@ async function capture(name, width) {
   check(metrics.scroll <= metrics.width, name + ' no horizontal overflow at ' + width);
   if (name.startsWith('agenda')) check(await evaluate(`getComputedStyle(document.querySelector('.lcda-event-grid--agenda')).columnCount === '${width < 768 ? 1 : 3}'`), name + ' responsive column count at ' + width);
   check(await evaluate(`Array.from(document.images).every(img => img.complete && img.naturalWidth > 0)`), name + ' images loaded at ' + width);
+  if (name === 'event') {
+    check(await evaluate(`(() => {
+      const box = s => document.querySelector(s).getBoundingClientRect();
+      const back = box('.lcda-back-link'), title = box('.lcda-event-detail__title'), meta = box('.lcda-event-detail .lcda-event-meta');
+      const poster = box('.lcda-event-detail__poster'), description = box('.lcda-event-detail__description'), selector = box('.casa-ticket-selector');
+      return document.querySelectorAll('.casa-ticket-selector').length === 1 && document.querySelectorAll('h1').length === 1 &&
+        (${width} < 768 ? back.bottom <= title.top && title.bottom <= meta.top && meta.bottom <= poster.top && poster.bottom <= description.top && description.bottom <= selector.top
+        : poster.right < title.left && Math.abs(poster.top - document.querySelector('.lcda-event-detail__info').getBoundingClientRect().top) < 2);
+    })()`), 'Single content order and unique selector at ' + width);
+  }
+  // Allow focused buyer UX runs to retain all checks without unrelated screenshots.
+  if (process.env.LCDA_QA_BUYER_UX === '1' && !['event', 'checkout', 'pending'].includes(name)) return;
   // Native viewport tiles avoid Chrome full-page capture changing responsive
   // layout/rasterization. Preserve the 900px viewport; overlap tiles by 100px.
   const height = await evaluate('document.documentElement.scrollHeight');
@@ -189,6 +201,10 @@ async function main() {
   check(true, 'raw browser POST preserves action, event, request key, nonce and quantities');
   check(await evaluate(`document.body.innerText.includes('Datos de compra')`), 'real browser POST creates reservation and opens buyer form');
   check(await evaluate(`['ARS 100.00','ARS 15.00','ARS 115.00'].every(s => document.body.innerText.includes(s))`), 'server breakdown ARS 100 + 15 = 115');
+  check(await evaluate(`(() => { const summary = document.querySelector('.casa-checkout-page__summary');
+    return summary && summary.querySelector('strong').textContent.trim() && summary.querySelector('time').dateTime &&
+      summary.querySelector('li').textContent.includes('Cantidad: 1') && summary.getBoundingClientRect().bottom <= document.querySelector('.casa-checkout-form').getBoundingClientRect().top &&
+      document.body.innerText.includes('reserva es temporal') && document.body.innerText.includes('QA, sin pago') && !document.body.innerText.includes('Continuar al pago'); })()`), 'event, date and quantity precede buyer form with temporary reservation and QA copy');
   await capture('checkout', 1440); await capture('checkout', 390);
   const purchase = await evaluate(`Object.fromEntries(new FormData(document.querySelector('.casa-checkout-form')))`);
   await fill({ first_name: 'QA', last_name: 'Browser', email: 'browser@example.invalid', phone: '+54 11 5555 0101' });
