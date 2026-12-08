@@ -15,7 +15,7 @@ Editors compose pages from sections and patterns. Widths, gutters and vertical r
 
 - `alignwide` and `lcda-container` always produce the **same column**. So a section heading, an event grid and the content of every section share one left edge at every width.
 - theme.json `wideSize` is **1376px**, the container's content column, so the block editor shows wide blocks at the front-end width.
-- Posters keep their own ratio inside whatever column holds them. The layout never crops or re-sizes artwork beyond the column width.
+- Posters preserve the artwork ratio without cropping. Home and Agenda contain the complete image in a stable 4:5 media region; Single and Related retain native-ratio frames. Images never exceed the column width.
 
 ## Gutters
 

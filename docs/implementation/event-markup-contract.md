@@ -38,7 +38,7 @@ During the visual phase, Agenda, Single Event and the Home "destacados" cards we
 3. **Presentation rules stay in CSS, not data:**
    - Date-burst color alternates by position inside an `lcda-event-grid`: 1st card mint, 2nd yellow, 3rd mint… (`:nth-child`). The data carries no color for it.
    - The Single Event hero burst is always mint.
-   - The poster ratio comes from the image's intrinsic `width`/`height` attributes. The poster is always shown complete: no crop, no recolor, no overlay other than burst and stamp. A poster frame without an image keeps a 4:5 placeholder.
+   - Home (`featured`) and Agenda (`full`) use a stable 4:5 poster frame with `object-fit: contain`; Related (`compact`) and Single keep the intrinsic image ratio. The poster is always shown complete: no crop, no recolor, no overlay other than burst and stamp. A poster frame without an image keeps a 4:5 placeholder.
 4. **One poster asset per event**, reused in every context.
 5. **No inline styles** for components.
 
@@ -80,7 +80,7 @@ Variants: `lcda-event-card--featured` · `lcda-event-card--full` · `lcda-event-
 | Part (class) | featured | full | compact | Notes |
 |---|---|---|---|---|
 | `lcda-event-card` | ✓ | ✓ | ✓ | `<article>`. |
-| `lcda-event-card__poster` | ✓ | ✓ | ✓ | Relative frame, `#e7e3d9` while loading/empty, 4:5 when there is no image. Holds the image, burst and stamp. |
+| `lcda-event-card__poster` | ✓ | ✓ | ✓ | Relative frame, `#e7e3d9` while loading/empty or behind contained artwork; 4:5 for featured/full and for any empty poster. Holds the image, burst and stamp. |
 | `lcda-event-card__image` | ✓ | ✓ | ✓ | `<img>` with real `width`/`height`, `alt=""` (the title follows), `loading="lazy"` below the fold. Not styled by class: any `img` in the poster is. `sizes`: the scroller cards' hint for featured/compact; the wall hint for full (E2.2: full gutter width on mobile, 2 then 3 columns). |
 | `lcda-burst lcda-event-card__burst` | ✓ | ✓ | ✓ | Day of month, 2 digits. `aria-hidden="true"` (the date is also given as text). |
 | `lcda-stamp lcda-event-card__stamp` | — | conditional | — | Only when entrada is "Entrada libre" or "A la gorra". `aria-hidden="true"` (duplicates entrada). |
@@ -126,7 +126,7 @@ Reference markup (full variant; drop the parts the other variants don't use):
 </article>
 ```
 
-Core-block equivalent (the deleted demo patterns; still stored in Home 0.4.x / Agenda 0.5.0 pages, where the render slots replace it): the same classes on core blocks: group (`tagName: article`), group, image, paragraphs, heading, group. Differences, accepted for demo content only: the burst and stamp can't carry `aria-hidden`, the meta has no `<time>` or hidden full date, and the image block puts no class on the `<img>`. WordPress adds `width`/`height` to Media Library images when it renders the page, so the native ratio still applies.
+Core-block equivalent (the deleted demo patterns; still stored in Home 0.4.x / Agenda 0.5.0 pages, where the render slots replace it): the same classes on core blocks: group (`tagName: article`), group, image, paragraphs, heading, group. Differences, accepted for demo content only: the burst and stamp can't carry `aria-hidden`, the meta has no `<time>` or hidden full date, and the image block puts no class on the `<img>`. WordPress adds `width`/`height` to Media Library images when it renders the page, with the same contained 4:5 presentation for featured/full cards.
 
 ### Single Event: `lcda-event-detail`
 

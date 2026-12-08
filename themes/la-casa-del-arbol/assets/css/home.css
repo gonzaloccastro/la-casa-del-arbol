@@ -185,7 +185,7 @@ body .lcda-hero__track > * {
 
 @media (max-width: 767px) {
 	.lcda-hero {
-		--lcda-hero-height: clamp(420px, 62vh, 560px);
+		--lcda-hero-height: clamp(360px, 52vh, 480px);
 	}
 
 	.lcda-hero .lcda-hero__arrow,

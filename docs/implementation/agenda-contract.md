@@ -37,8 +37,8 @@ Agenda is an ordinary WordPress page (slug `agenda`) with the **La Casa — Lien
 Why it is the robust choice for dynamic output:
 
 - **Count-agnostic:** no `nth-child` placement, no row spans, no fixed number of items. Tested with 1, 2, 3, 8, 9, 20 and 25 cards: every column is used when there are enough cards, cards never split across columns, no overlap, columns balanced within one card height.
-- **Native poster ratios without JavaScript:** a card's height is its poster's intrinsic ratio (the `<img>` `width`/`height`) plus its text. Tested with 4:5, 3:4, 1:1, 2:3, 16:9 and 1:2 posters mixed in one wall. Each poster stays complete (no crop) at the full card width.
-- **No layout shift from images:** the ratio is known before the image loads (the width/height attributes), so lazy-loaded posters don't make columns rebalance.
+- **Normalized poster frames without JavaScript (V1 UX polish):** each poster occupies a stable 4:5 media region plus the card text. `object-fit: contain` keeps mixed source ratios complete and undistorted, with the existing placeholder color filling unused space. CSS columns and chronological DOM order are unchanged.
+- **No layout shift from images:** the frame ratio is fixed before the image loads, so lazy-loaded posters don't make columns rebalance.
 - **Order stays meaningful:** the DOM order is chronological, and tab order and screen readers follow it. Visually, cards fill column 1 top to bottom, then column 2 (column-major), which is how the approved design behaves.
 - **No trailing gap:** margins at column breaks are truncated by the browser, so the grid box ends at the lowest card. Measured 0px slack everywhere except one case: 2 cards in 2 tablet columns at 1023px, where column balancing leaves 3px. That is not visible.
 - **Same classes for demo and plugin output.** Styling depends only on `lcda-*` classes, so the core-block demo cards and future casa-eventos PHP cards render identically. Both were mixed in the tests.
@@ -57,10 +57,10 @@ Known trade-off: the column-major reading order. With many events, column 1 hold
 |---|---|---|---|
 | ≥ 1024 | 48/32, H1 `clamp(3rem,7vw,6rem)` | wrap, gap 10, 12px / padding 8 16 | 3 columns, burst 54, stamp 58, title 19 |
 | 768–1023 | desktop values | wrap | **2 columns** (handoff §1.21 fallback), desktop card sizes |
-| ≤ 767 | 32/24, H1 2.6rem | one row, `nowrap`, gap 8, 11.5px / 8 14, scrolls sideways, bleeds to both viewport edges with the first chip on the 16px gutter, scrollbar hidden | 1-column feed at full gutter width, gap 22, burst 48, stamp 50, title 17 |
+| ≤ 767 | 32/24, H1 2.6rem | one row, `nowrap`, gap 8, 11.5px / 8 14, scrolls sideways, bleeds to both viewport edges with the first chip on the 16px gutter, thin scrollbar | 1-column feed at full gutter width, gap 22, burst 48, stamp 50, title 17 |
 
 - Gutters and the content column are the layout contract's (32px; 16px on mobile; 1376px column). Header, chips, grid and footer share one left edge.
-- The mobile chip row is a scroll container like the Home rail; only the row scrolls, never the page (no page-level horizontal overflow at any tested width). At phone widths a partly visible chip at the edge is the scroll cue.
+- The mobile chip row is a scroll container like the Home rail; only the row scrolls, never the page (no page-level horizontal overflow at any tested width). At phone widths a partly visible chip and a thin scrollbar indicate horizontal scrolling. Six pixels of vertical padding protect focus outlines and extended hit areas; scroll padding keeps focused links clear of the viewport edges.
 - Tablet is the conservative derivation the handoff allows: desktop layout with the 2-column wall. No tablet-specific design was invented.
 
 ## Filters (v1 static record; superseded by "Dynamic Agenda")
@@ -132,8 +132,8 @@ Recorded after the Agenda V1 live QA, for the casa-eventos implementation. The V
 ## Deviations and assumptions
 
 - **Order:** the handoff says "chronological by date within the month (V1 source order)", but the prototype data lists Torneo de Metegol (18) before Encuentros Flamencos (12). The demo cards carry no dates, so this doesn't show. The rule to implement is chronological (casa-eventos).
-- **Poster ratios:** the handoff says all V1 posters are standardized to 4:5, while the older asset manifest lists mixed native ratios. The implementation supports any ratio (tested), so both are satisfied.
-- **Chip scrollbar:** the prototype doesn't specify it. It is hidden on mobile, as the Home rail was after live QA (0.4.1).
+- **Poster ratios:** the handoff says all V1 posters are standardized to 4:5, while the older asset manifest lists mixed native ratios. Home and Agenda now contain any source ratio in a 4:5 frame without cropping; original media are unchanged.
+- **Chip scrollbar:** the prototype doesn't specify it. V1 UX polish exposes a thin mobile scrollbar as an additional scroll cue; desktop wrapping is unchanged.
 - **`aria-current` on the active chip:** removed from the static version (see Filters).
 - **Stamp positions in the demo** follow the prototype's free-entry events (Kitty, Sindicato del Cuero, Parri) after chronological sorting: cards 4, 6 and 9.
 
@@ -199,6 +199,6 @@ The page keeps its blocks. Three of them, recognized only by their Agenda-specif
 ### Wall
 
 - Cards: the shared `template-parts/event/card.php`, variant `full`, `<h2>` titles; DOM order = `month_events()` order (chronological); the masonry only places them. The selected category's cards are picked by `Event::category()`, the same value the card's tag shows.
-- Posters: intrinsic width/height (native ratio, never cropped), `loading="lazy"`, a `sizes` hint for the wall (`calc(100vw - 32px)` on mobile, then 2 and 3 columns up to 443px). No poster → the 4:5 placeholder frame.
+- Posters: intrinsic width/height attributes preserved, displayed with `object-fit: contain` in a stable 4:5 frame (never cropped), `loading="lazy"`, a `sizes` hint for the wall (`calc(100vw - 32px)` on mobile, then 2 and 3 columns up to 443px). No poster → the 4:5 placeholder frame.
 - States: active, paused and finished cards are ordinary cards; a cancelled card adds a red "Cancelado" tag (`p.lcda-tag.lcda-tag--cancelled`, real text, ink on red for AA contrast) in the card header between the date and the category tag. On narrow 2-column cards the category tag then wraps to a second line, as a long category name already does. The poster stamp remains for "Entrada libre" / "A la gorra" only. No card has a CTA: the title link leads to the Single, which carries the state note or the action.
 - Empty states (in place of the grid, `p.lcda-agenda-empty`): "No hay eventos programados para este mes." (month without events; no chips) and "No hay eventos de esta categoría para este mes." (valid category without events in a month that has others; chips shown).
