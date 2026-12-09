@@ -86,7 +86,7 @@ $RequiredConfigKeys = @('RemoteHost', 'RemotePort', 'RemoteUser', 'RemoteHome', 
 
 # Top-level entries that ARE the production plugin (allowlist). Anything else
 # in the plugin directory must be classified below or the run stops.
-$ShipEntries = @('casa-eventos.php', 'uninstall.php', 'inc', 'assets')
+$ShipEntries = @('casa-eventos.php', 'uninstall.php', 'inc', 'assets', 'templates')
 
 # Top-level entries that are deliberately NOT shipped, and why.
 $ExcludedEntries = @{
@@ -901,8 +901,21 @@ try {
         foreach ($m in [regex]::Matches($src, "__DIR__\s*\.\s*'/([^']+)'")) { $targets += ($fileDir + $m.Groups[1].Value) }
         foreach ($t in $targets) {
             $refs++
-            if ($t -match '^tests/') { Stop-Deploy "shipped file $f references tests/: $t" }
-            if ($treeRel -cnotcontains $t) { Stop-Deploy "shipped file $f references a file that is not in the package: $t" }
+            $rootFull = [System.IO.Path]::GetFullPath($treeDir).TrimEnd('\', '/')
+            $rootPrefix = $rootFull + [System.IO.Path]::DirectorySeparatorChar
+            # CSS/JS version query is not part of the filesystem path.
+            if ($t -match '^assets/[^?]+\?ver=$') {
+                $t = $t.Substring(0, $t.IndexOf('?'))
+            }
+            $targetFull = [System.IO.Path]::GetFullPath(
+                (Join-Path $rootFull ($t.Replace('/', '\')))
+            )
+            if (-not $targetFull.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                Stop-Deploy "shipped file $f references a path outside the package: $t"
+            }
+            $normalizedTarget = $targetFull.Substring($rootPrefix.Length).Replace('\', '/')
+            if ($normalizedTarget -match '^tests/') { Stop-Deploy "shipped file $f references tests/: $t" }
+            if ($treeRel -cnotcontains $normalizedTarget) { Stop-Deploy "shipped file $f references a file that is not in the package: $t" }
         }
     }
     Write-Info "Runtime references resolved inside the package: $refs"
