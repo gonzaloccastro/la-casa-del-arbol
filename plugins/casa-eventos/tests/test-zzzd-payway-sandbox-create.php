@@ -121,3 +121,59 @@ t_ok( ! str_contains( wp_json_encode( array( $result, $create->last_error_code()
 t_ok( ! str_contains( wp_json_encode( array( $result, $create->last_error_code() ) ), $key ), 'diagnostics exclude private key' );
 t_eq( $before_order, $GLOBALS['t10_order']->get_status(), 'failures do not complete order' );
 t_eq( $before_tickets, count( $GLOBALS['wpdb']->tickets ?? array() ), 'failures do not issue tickets' );
+
+// Synthetic responses exercise the portal sandbox without contacting Payway.
+$portal_create = new Commerce\Payway_Sandbox_Create( 'merchant-1', '00020220', $key, $http,
+	'developers-ventasonline.payway.com.ar' );
+$requests = array();
+$replies = array( t4_create_reply( 201, $payment ) );
+t_eq( 'acknowledged', t4_create_with_fixture_claim( $portal_create, $attempt, $method )['classification'] ?? null,
+	'portal sandbox POST is acknowledgement only' );
+t_eq( 'https://developers-ventasonline.payway.com.ar/api/v2/payments', $requests[0][0], 'POST uses explicit portal sandbox' );
+t_eq( $body, json_decode( $requests[0][1]['body'], true ), 'host choice preserves frozen payment payload' );
+t_eq( null, $portal_create->create( $attempt, $method, str_repeat( '0', 64 ) ), 'host choice cannot bypass consumed dispatch claim' );
+t_eq( 1, count( $requests ), 'consumed dispatch cannot send again' );
+$requests = array();
+$replies = array( t4_create_reply( 302, array() ) );
+t_eq( null, t4_create_with_fixture_claim( $portal_create, $attempt, $method ), 'portal redirect remains uncertain' );
+t_eq( 'redirect', $portal_create->last_error_code(), 'portal redirect classified' );
+t_eq( 1, count( $requests ), 'POST never falls back to a second host' );
+t_eq( $before_order, $GLOBALS['t10_order']->get_status(), 'portal POST does not complete Woo order' );
+t_eq( $before_tickets, count( $GLOBALS['wpdb']->tickets ?? array() ), 'portal POST does not issue tickets' );
+
+$saved_key = getenv( 'LCDA_PAYWAY_SANDBOX_PRIVATE_API_KEY' );
+$saved_host = getenv( 'LCDA_PAYWAY_SANDBOX_API_HOST' );
+try {
+	putenv( 'LCDA_PAYWAY_SANDBOX_PRIVATE_API_KEY=' . str_repeat( 'x', 32 ) );
+	putenv( 'LCDA_PAYWAY_SANDBOX_API_HOST=developers-ventasonline.payway.com.ar' );
+	$requests = array();
+	$replies = array( t4_create_reply( 201, $payment ) );
+	$from_env = Commerce\Payway_Sandbox_Create::from_environment( 'merchant-1', '00020220', $http );
+	t_eq( 'acknowledged', t4_create_with_fixture_claim( $from_env, $attempt, $method )['classification'] ?? null, 'creation factory reads host from environment' );
+	t_eq( 'developers-ventasonline.payway.com.ar', parse_url( $requests[0][0], PHP_URL_HOST ), 'environment host used for creation' );
+	foreach ( array( Commerce\Payway_Sandbox_Transport::from_environment( 'merchant-1', '00020220', $http ),
+		Commerce\Payway_Sandbox_Transport::healthcheck_from_environment( $http ) ) as $from_env ) {
+		$requests = array();
+		$replies = array( t4_payway_reply( 200, array( 'name' => 'synthetic', 'version' => '2', 'build_time' => 'fixture' ) ) );
+		t_eq( true, $from_env->healthcheck(), 'query factories read environment host' );
+		t_eq( 'developers-ventasonline.payway.com.ar', parse_url( $requests[0][0], PHP_URL_HOST ), 'query and creation share environment host' );
+	}
+	putenv( 'LCDA_PAYWAY_SANDBOX_API_HOST=ventasonline.payway.com.ar' );
+	foreach ( array( Commerce\Payway_Sandbox_Transport::class, Commerce\Payway_Sandbox_Create::class ) as $class ) {
+		$rejected = false;
+		try { $class::from_environment( 'merchant-1', '00020220', $http ); }
+		catch ( InvalidArgumentException $exception ) { $rejected = true; }
+		t_ok( $rejected, 'environment cannot select production' );
+	}
+	putenv( 'LCDA_PAYWAY_SANDBOX_PRIVATE_API_KEY' );
+	putenv( 'LCDA_PAYWAY_SANDBOX_API_HOST' );
+	foreach ( array( Commerce\Payway_Sandbox_Transport::class, Commerce\Payway_Sandbox_Create::class ) as $class ) {
+		$rejected = false;
+		try { $class::from_environment( 'merchant-1', '00020220', $http ); }
+		catch ( InvalidArgumentException $exception ) { $rejected = true; }
+		t_ok( $rejected, 'missing private credential fails closed' );
+	}
+} finally {
+	putenv( false === $saved_key ? 'LCDA_PAYWAY_SANDBOX_PRIVATE_API_KEY' : 'LCDA_PAYWAY_SANDBOX_PRIVATE_API_KEY=' . $saved_key );
+	putenv( false === $saved_host ? 'LCDA_PAYWAY_SANDBOX_API_HOST' : 'LCDA_PAYWAY_SANDBOX_API_HOST=' . $saved_host );
+}

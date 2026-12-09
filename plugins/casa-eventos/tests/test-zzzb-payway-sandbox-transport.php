@@ -131,3 +131,31 @@ foreach ( array( 'approved' => 'approved', 'rejected' => 'declined', 'pending' =
 	$replies = array( t4_payway_reply( 200, t4_payway_list( array( $payment ) ) ), t4_payway_reply( 200, $variant ) );
 	t_eq( $expected, $gateway->query_verified( $attempt )['status'] ?? null, $status . ' maps through adapter' );
 }
+
+// Synthetic provider replies only: neither documented sandbox is contacted.
+$portal_host = 'developers-ventasonline.payway.com.ar';
+$portal_transport = new Commerce\Payway_Sandbox_Transport( 'merchant-1', '00020220', str_repeat( 'x', 32 ), $http, $portal_host );
+$portal_gateway = new Commerce\Payway_Gateway( array( 'merchant_id' => 'merchant-1', 'site_id' => '00020220' ), $portal_transport );
+$requests = array();
+$replies = array( t4_payway_reply( 200, t4_payway_list( array( $payment ) ) ), t4_payway_reply( 200, $payment ) );
+t_eq( 'approved', $portal_gateway->query_verified( $attempt )['status'] ?? null, 'portal host supports list/detail adapter integration' );
+t_eq( 2, count( $requests ), 'portal lookup performs only list and detail' );
+foreach ( $requests as $request ) {
+	t_eq( $portal_host, parse_url( $request[0], PHP_URL_HOST ), 'all lookup requests stay on the selected host' );
+	t_eq( 0, $request[1]['redirection'], 'portal host cannot redirect credentials' );
+}
+$requests = array();
+$replies = array( t4_payway_reply( 302, array() ) );
+t_eq( null, $portal_gateway->query_verified( $attempt ), 'redirect is not retried on legacy host' );
+t_eq( 1, count( $requests ), 'no host fallback after redirect' );
+t_eq( 'redirect', $portal_gateway->last_lookup_error_code(), 'redirect remains a fixed diagnostic' );
+foreach ( array( '', 'ventasonline.payway.com.ar', 'https://' . $portal_host, $portal_host . ':443',
+	$portal_host . '/api/v2/', $portal_host . '.example.invalid', 'user@' . $portal_host, "\n" . $portal_host, array() ) as $bad_host ) {
+	foreach ( array( Commerce\Payway_Sandbox_Transport::class, Commerce\Payway_Sandbox_Create::class ) as $class ) {
+		$rejected = false;
+		try { new $class( 'merchant-1', '00020220', str_repeat( 'x', 32 ), $http, $bad_host ); }
+		catch ( InvalidArgumentException $exception ) { $rejected = true; }
+		t_ok( $rejected, 'both adapters reject production, arbitrary or malformed hosts before HTTP' );
+	}
+}
+t_eq( 1, count( $requests ), 'invalid host configuration never invokes HTTP' );

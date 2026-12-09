@@ -49,3 +49,37 @@ Close the QA gates first and stop new checkout starts. For every uncertain attem
 ## Release decision
 
 This preparation is suitable for source review and offline regression, but the first sandbox E2E remains blocked by the merchant product/credential/identity evidence, Forms or token browser-path decision and implementation, PCI decision, and explicit authorization for the exact sandbox transaction. No sandbox purchase or public activation is authorized by this document.
+
+## Configuration addendum — 2026-12-09
+
+The [public-source review](payway-browser-checkout.md#public-source-review--2026-12-09) selects the existing token API for bounded backend work and documents the separate Forms/new-link contracts. Earlier requirements about link lifetime or Forms credentials apply only if that hosted product is subsequently selected; they are not required by the token adapter. The historical checklist above is not evidence from the current runtime.
+
+| Setting | Exact requirement |
+|---|---|
+| `LCDA_PAYWAY_SANDBOX_API_HOST` | Process environment; optional for compatibility. Unset uses `developers.decidir.com` (SDK host). Explicitly choose `developers-ventasonline.payway.com.ar` for the portal host, or `developers.decidir.com`. Supply the hostname only, exactly as shown; no scheme, port, slash or whitespace. Other values fail closed. Confirm the selected host with Payway before using merchant credentials; never switch hosts to retry an uncertain charge. |
+| `LCDA_PAYWAY_SANDBOX_PRIVATE_API_KEY` | Actual merchant sandbox private key, outside Git/options/logs; must match the selected host and site. Existing local validator accepts 16–256 ASCII letters, digits, underscore or hyphen. Example SDK keys are not merchant credentials. Missing or invalid key prevents constructing either transport. |
+| `LCDA_PAYWAY_SANDBOX_SITE_ID` | Payway-issued site identity; existing local validator requires eight decimal digits, preserved as a string. Obtain confirmation of the site's binding to the private key. |
+| `LCDA_PAYWAY_SANDBOX_MERCHANT_ID` | Confirmed local merchant identity bound operationally to that key/site; existing validator accepts 1–64 ASCII letters, digits, underscore or hyphen. It is not the PaymentList `merchantId` parameter (that parameter uses the site ID). |
+| Public tokenization key | Merchant-issued sandbox public key for the same environment/site, required by a future browser SDK integration. No public-key variable or card form is added by this increment. Never send a private key to the browser. |
+| Existing gates | Keep `casa_eventos/t3_checkout_enabled` false and PHP constant `LCDA_PAYWAY_BROWSER_PAYMENT_ENABLED` absent/false. This change does not enable either gate. |
+
+PHP request workers and recovery/cron must use the same host, site, merchant identity and private key. There is no production transport/configuration switch in this increment. Constructors accept an optional fifth argument for the allowlisted host; existing four-argument injected-test callers keep their current behavior.
+
+Before an authorized sandbox transaction, obtain Payway confirmation of: merchant sandbox entitlement for token payments; selected host and credential/site binding; enabled card brands and actual `payment_method_id` mapping; six-digit BIN source; ARS minor units and one-installment support; required fraud/ticketing data and 3DS policy (those additional flows are not implemented); and complete PaymentList/PaymentInfo wire examples, including pagination, identity types and final states matching the parser. Do not disable fraud or 3DS requirements to fit this implementation. Unknown states, missing fields or unsupported challenges must remain unresolved.
+
+The buyer tokenization/browser path still needs implementation and review with the merchant's PCI scope decision. A hosted choice instead requires the precise link/reference/history/expiry/notification evidence in the public-source review. Then run the authorized disposable sandbox E2E, including recovery and idempotent issuance, before requesting a separately scoped real-payment pilot. No credentials, merchant settings, gateway access or transaction readiness were verified by the offline tests.
+
+### Local validation for this increment
+
+Executed 2026-12-09 on the feature checkout above, using PHP 8.2.29; provider responses were synthetic. Disposable integrations used pinned WordPress 7.1.2, WooCommerce 11.2.0 and MySQL 8.4, with outbound HTTP blocked. No existing LocalWP installation or database was used.
+
+| Command / check | Result |
+|---|---|
+| `php plugins/casa-eventos/tests/run.php` | 2312 passed, 0 failed, 29 files; includes adapter, transport, dispatch, reconciliation and endpoint tests. |
+| `php plugins/casa-eventos/tests/check-architecture.php` | 366 checks, 0 problems. |
+| `php -l` on the five changed PHP files | All passed. |
+| `powershell -NoProfile -File tools/qa-mysql.ps1 -Suite WpWooPayment -OrderStorage Hpos` and the same command with `Legacy` | Both passed; frozen totals, uncertainty holds, verified settlement and idempotent issuance. |
+| `powershell -NoProfile -File tools/qa-payment-http.ps1` | Legacy and HPOS passed; real local HTTP handler, synthetic Payway transport responses, CSRF/origin/total guards and concurrent one-dispatch behavior. |
+| `git diff --check`, local document targets and full diff/scope review | Passed; seven files, no frontend or QA infrastructure changes. |
+
+All disposable environments were removed by their owning runners. Browser visual QA, provider connectivity, sandbox/real payments, production checks, push, merge and deployment were not performed. These results validate local code and simulated provider behavior, not Payway's live response schema or merchant readiness.

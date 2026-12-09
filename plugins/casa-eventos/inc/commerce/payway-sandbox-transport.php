@@ -4,7 +4,7 @@ namespace CasaEventos\Commerce;
 if ( ! defined( 'ABSPATH' ) ) { exit; }
 
 final class Payway_Sandbox_Transport implements Payway_Query_Transport {
-	private const BASE = 'https://developers.decidir.com/api/v2/';
+	private $base;
 	private const PAGE_SIZE = 50;
 	private const MAX_PAGES = 20;
 	private $merchant_id;
@@ -14,7 +14,7 @@ final class Payway_Sandbox_Transport implements Payway_Query_Transport {
 	private $last_error = null;
 
 	/** $http_get is injectable for offline tests; production defaults to WordPress HTTP. */
-	public function __construct( $merchant_id, $site_id, $private_key, $http_get = null ) {
+	public function __construct( $merchant_id, $site_id, $private_key, $http_get = null, $api_host = null ) {
 		$healthcheck_only = null === $merchant_id && null === $site_id;
 		if ( ( ! $healthcheck_only && ( ! is_string( $merchant_id ) || ! preg_match( '/^[A-Za-z0-9_-]{1,64}$/D', $merchant_id )
 			|| ! is_string( $site_id ) || ! preg_match( '/^[0-9]{8}$/D', $site_id ) ) )
@@ -26,18 +26,19 @@ final class Payway_Sandbox_Transport implements Payway_Query_Transport {
 		$this->site_id = $site_id;
 		$this->private_key = $private_key;
 		$this->http_get = $http_get ?: 'wp_remote_get';
+		$this->base = payway_sandbox_api_base( $api_host );
 	}
 
 	/** Environment-only credential source; never store the key in WordPress options. */
 	public static function from_environment( $merchant_id, $site_id, $http_get = null ) {
 		$key = getenv( 'LCDA_PAYWAY_SANDBOX_PRIVATE_API_KEY' );
-		return new self( $merchant_id, $site_id, $key, $http_get );
+		return new self( $merchant_id, $site_id, $key, $http_get, getenv( 'LCDA_PAYWAY_SANDBOX_API_HOST' ) );
 	}
 
 	/** Healthcheck has no payment identity; this instance cannot query payments. */
 	public static function healthcheck_from_environment( $http_get = null ) {
 		$key = getenv( 'LCDA_PAYWAY_SANDBOX_PRIVATE_API_KEY' );
-		return new self( null, null, $key, $http_get );
+		return new self( null, null, $key, $http_get, getenv( 'LCDA_PAYWAY_SANDBOX_API_HOST' ) );
 	}
 
 	/** Fixed classification codes; no exception text, URLs or response bodies. */
@@ -138,11 +139,11 @@ final class Payway_Sandbox_Transport implements Payway_Query_Transport {
 	}
 
 	private function get_json( $path ) {
-		$url = self::BASE . $path;
-		// Every URL is built from the fixed HTTPS host and the two local read-only routes.
-		if ( ! preg_match( '#^https://developers\.decidir\.com/api/v2/(?:healthcheck|payments(?:/[1-9][0-9]{0,18}|\?.*))$#D', $url ) ) {
+		// The immutable base is allowlisted at construction; paths are built locally.
+		if ( ! preg_match( '#^(?:healthcheck|payments(?:/[1-9][0-9]{0,18}|\?.*))$#D', $path ) ) {
 			return $this->fail( 'invalid_url' );
 		}
+		$url = $this->base . $path;
 		$args = array( 'timeout' => 8, 'redirection' => 0, 'sslverify' => true,
 			'reject_unsafe_urls' => true, 'blocking' => true,
 			'limit_response_size' => 65536,

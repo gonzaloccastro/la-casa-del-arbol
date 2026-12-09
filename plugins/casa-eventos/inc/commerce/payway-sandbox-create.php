@@ -4,14 +4,14 @@ namespace CasaEventos\Commerce;
 if ( ! defined( 'ABSPATH' ) ) { exit; }
 
 final class Payway_Sandbox_Create {
-	private const URL = 'https://developers.decidir.com/api/v2/payments';
+	private $url;
 	private $merchant_id;
 	private $site_id;
 	private $private_key;
 	private $http_post;
 	private $last_error = null;
 
-	public function __construct( $merchant_id, $site_id, $private_key, $http_post = null ) {
+	public function __construct( $merchant_id, $site_id, $private_key, $http_post = null, $api_host = null ) {
 		if ( ! is_string( $merchant_id ) || ! preg_match( '/^[A-Za-z0-9_-]{1,64}$/D', $merchant_id )
 			|| ! is_string( $site_id ) || ! preg_match( '/^[0-9]{8}$/D', $site_id )
 			|| ! is_string( $private_key ) || ! preg_match( '/^[A-Za-z0-9_-]{16,256}$/D', $private_key )
@@ -22,10 +22,12 @@ final class Payway_Sandbox_Create {
 		$this->site_id = $site_id;
 		$this->private_key = $private_key;
 		$this->http_post = $http_post ?: 'wp_remote_request';
+		$this->url = payway_sandbox_api_base( $api_host ) . 'payments';
 	}
 
 	public static function from_environment( $merchant_id, $site_id, $http_post = null ) {
-		return new self( $merchant_id, $site_id, getenv( 'LCDA_PAYWAY_SANDBOX_PRIVATE_API_KEY' ), $http_post );
+		return new self( $merchant_id, $site_id, getenv( 'LCDA_PAYWAY_SANDBOX_PRIVATE_API_KEY' ), $http_post,
+			getenv( 'LCDA_PAYWAY_SANDBOX_API_HOST' ) );
 	}
 
 	/** Fixed diagnostic codes only. An acknowledgement is never financial evidence. */
@@ -62,7 +64,7 @@ final class Payway_Sandbox_Create {
 				'X-Source' => base64_encode( wp_json_encode( array( 'service' => 'LCDA', 'grouper' => '', 'developer' => '' ) ) ) ),
 			'body' => $body );
 		// Exactly one call per invocation. A lost response must be resolved by querying the reference.
-		try { $response = call_user_func( $this->http_post, self::URL, $args ); }
+		try { $response = call_user_func( $this->http_post, $this->url, $args ); }
 		catch ( \Throwable $exception ) { return $this->fail( 'connection' ); }
 		if ( is_wp_error( $response ) ) {
 			return $this->fail( preg_match( '/timed? ?out|timeout/i', $response->get_error_message() ) ? 'timeout' : 'connection' );

@@ -2,6 +2,8 @@
 
 Evidence checked 2026-11-29 against the official Payway repositories and PCI SSC. This records the feature branch implementation, not a deployed or activated checkout.
 
+The [2026-12-09 public-source review](#public-source-review--2026-12-09) below updates the accessible SDK evidence and selects the existing token flow for bounded backend work. Hosted checkout remains conditional; this is not launch approval.
+
 ## Integration options
 
 - [Payway JavaScript SDK](https://github.com/payway-ar/sdk-javascript-ventaonline/blob/master/README.md) documents `Decidir.createToken(form, callback)` with merchant-rendered `data-decidir` inputs for PAN, expiration, CVV and cardholder data. It uses a merchant public API key and Payway's sandbox or production API. The SDK example loads a versioned script from `ventasonline.payway.com.ar`; no hosted fields are documented in that SDK.
@@ -48,3 +50,35 @@ The .NET Forms request has a candidate field for the frozen merchant reference, 
 2. Payway confirms how a caller-supplied, unique `LCDA-...` attempt reference is attached to the hosted payment and returned by authenticated PaymentList (`siteOperationId`) and PaymentInfo (`site_transaction_id`), including the same site, amount, currency, status and numeric payment ID required by the current adapter. If this is impossible, a separately approved reconciliation contract is required.
 3. Payway states whether repeated creation with the same reference is rejected, returns the same payable form, or creates multiple payable forms; how an uncertain creation can be discovered safely; and when links expire or cease accepting payment. Until then, no retry after an ambiguous creation is safe.
 4. Obtain environment-specific merchant credentials without committing them, a merchant/PCI scope decision, and explicit authorization for a disposable sandbox transaction. Offline tests should inject synthetic provider responses first; return and cancellation must trigger verified lookup or retain uncertainty, never issue tickets directly.
+
+## Public-source review — 2026-12-09
+
+Task `LCDA-PAYWAY-PUBLIC-DOCS`, writer in `feat/payway-public-docs-integration`, local baseline `3a038b0afbabdfc0a96a9f51b246b37d3a202b69`. Scope: Payway adapters, targeted synthetic tests and the two existing Payway documents. No browser implementation, gate opening, provider request, refund, production access or deployment. The inspected SDK revisions are PHP `895a3ef58f540d7b06064aae501bd696f38672be` and Node `6afd238b661a72994c8a8621838144a181e50fae`.
+
+### Selected flow and verified mapping
+
+Select the **existing single-use token payment, ARS, one installment, single payment** for this backend increment. It fits the durable attempt, frozen amount, token-only endpoint and private-key reconciliation already implemented. It does not implement a buyer-facing card form or approve collecting card data. Hosted links cannot yet be substituted safely.
+
+| Capability | Official evidence | Local implementation / limit |
+|---|---|---|
+| Token payment creation | PHP [Payment.php](https://github.com/payway-ar/sdk-php-ventaonline/blob/895a3ef58f540d7b06064aae501bd696f38672be/Decidir/lib/Payment.php) `ExecutePayment`; Node [payments.js](https://github.com/payway-ar/sdk-node-ventaonline/blob/6afd238b661a72994c8a8621838144a181e50fae/lib/services/payments.js) `payment` | `POST /api/v2/payments`, private `apikey`, JSON and `X-Source`. Existing payload preserves `site_transaction_id`, token, method ID, BIN, integer amount, ARS, installments=1, payment_type=single and empty sub_payments. POST never settles an order. |
+| Reference lookup | Node `getAllPayments` and `paymentInfo`; official [.NET lookup guide](https://github.com/payway-ar/sdk-net-ventaonline/blob/master/README.md#listado-de-pagos) explains filter identities | Existing `GET /api/v2/payments?siteOperationId=...&merchantId=...&offset=...&pageSize=...`, then `/payments/{id}`. `merchantId` is the site filter; local merchant identity is a credential-binding assertion, not a returned provider field. |
+| Response validation | PHP [PaymentsListResponse](https://github.com/payway-ar/sdk-php-ventaonline/blob/895a3ef58f540d7b06064aae501bd696f38672be/Decidir/lib/PaymentsList/PaymentsListResponse.php), [PaymentInfoResponse](https://github.com/payway-ar/sdk-php-ventaonline/blob/895a3ef58f540d7b06064aae501bd696f38672be/Decidir/lib/PaymentInfo/PaymentInfoResponse.php) | These wrappers do not establish a complete wire schema. Preserve the existing strict parser: list `results/limit/offset/has_more`; detail numeric `id`, matching `site_transaction_id/site_id/amount/currency`, `status/status_details`, single payment and empty sub_payments. Only approved with null error or rejected is terminal; other states stay unresolved. Exact wire types and pagination for the merchant's selected host still require confirmation; no aliases or invented fields added. |
+| Sandbox destination | Official [portal](https://documentacion-ventasonline.payway.com.ar/) home content identifies `https://developers-ventasonline.payway.com.ar/api/v2`; PHP [RESTClient.php](https://github.com/payway-ar/sdk-php-ventaonline/blob/895a3ef58f540d7b06064aae501bd696f38672be/Decidir/lib/RESTClient.php) uses `https://developers.decidir.com` | Both documented sandbox hosts can now be selected explicitly. Existing SDK host remains the compatibility default. HTTPS, no redirects, no automatic fallback; production and arbitrary hosts are rejected. Host equivalence and credential portability are **not** assumed. |
+
+The portal's home content was recovered from its public HTML `store-data` payload. Its SDK article route exposed a title/summary, but this review could not retrieve the full detailed API contract. Reading that public documentation made no calls to a payment API. SDK source corroborates routes and request fields; it does not prove merchant enrollment or runtime compatibility.
+
+### Forms and new checkout links are different contracts
+
+Current PHP `Payment.php` and `RESTClient.php` distinguish:
+
+- Legacy Forms: `Validate` posts to `/web/validate` with `form_apikey` and `form_site` (`X-Consumer-Username`); `Forms` is a separate `/web/forms` action. This is not the token payment endpoint.
+- New checkout: `GenerateLink` posts to `/api/v1/checkout-payment-button/link` with the private key. [Checkout/Hash/Data.php](https://github.com/payway-ar/sdk-php-ventaonline/blob/895a3ef58f540d7b06064aae501bd696f38672be/Decidir/lib/Checkout/Hash/Data.php) lists fields including `id`, `site`, `total_price`, `life_time`, `template_id`, products and return URLs. It does not explain whether `id` is a caller reference or a charge identifier. `GetCheckoutTransactionHistory` uses `/api/v1/checkout-payment-button/transaction/history` with `chargeId`; checkout history is a separate `/get-history` route. Node [checkout.js](https://github.com/payway-ar/sdk-node-ventaonline/blob/6afd238b661a72994c8a8621838144a181e50fae/lib/services/checkout.js) also creates a link using its checkout base.
+
+This supersedes the earlier statement that only an old indexed README revealed link creation: current SDK code does reveal the routes. It still does **not** establish a usable response schema, amount units, the mapping from link/charge identifiers to the immutable LCDA reference and authenticated payment detail, duplicate creation behavior, expiry, or notification authentication. Neither an arbitrary `id` field nor a returned URL can be treated as that proof. Those precise gaps block hosted creation/redirect implementation; no placeholder POST or callback was added.
+
+### Bounded implementation and remaining gate
+
+Both sandbox transports now share an exact host allowlist and read `LCDA_PAYWAY_SANDBOX_API_HOST` through their environment factories, including the read-only healthcheck factory. Invalid explicit configuration fails before HTTP or dispatch consumption. The destination is fixed for each constructed instance. Existing claim consumption, HMAC/CSRF, single active attempt, totals, stock, reconciliation and finance permissions are unchanged. Synthetic tests cover portal-host POST and list/detail verification, invalid destinations, environment factories, missing key, no host fallback, dispatch replay and no issuance from POST.
+
+**Sandbox buyer E2E and a real-payment pilot are not ready.** The remaining configuration and evidence are listed in the [readiness runbook](payway-sandbox-e2e-readiness.md#configuration-addendum--2026-12-09). This increment resolves destination configuration only; it does not claim to complete the browser flow or the provider's unresolved contract.

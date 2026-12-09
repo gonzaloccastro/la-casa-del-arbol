@@ -1,16 +1,30 @@
 <?php
-/** Payway response adapter. Network transport is intentionally supplied by a later integration. */
+/** Payway response adapter and sandbox endpoint policy. */
 namespace CasaEventos\Commerce;
 if ( ! defined( 'ABSPATH' ) ) { exit; }
 
 /**
- * Future transport: authenticate with a private key bound to this merchant/site,
+ * Transport must authenticate with a private key bound to this merchant/site,
  * filter PaymentList by siteOperationId, require one match, then read PaymentInfo
  * by its id. Return only that detail response; never expose raw payloads to logs.
- * No implementation is registered in this task.
+ * Browser returns and creation acknowledgements are never trusted evidence.
  */
 interface Payway_Query_Transport {
 	public function lookup( $site_transaction_id );
+}
+
+/**
+ * Public portal and SDK sandbox hosts only. Keep the existing SDK host default.
+ * An explicit invalid value fails closed; never follow redirects or fail over.
+ */
+function payway_sandbox_api_base( $host = null ) {
+	if ( null === $host || false === $host ) { $host = 'developers.decidir.com'; }
+	if ( ! is_string( $host ) || ! in_array( $host, array(
+		'developers.decidir.com', 'developers-ventasonline.payway.com.ar',
+	), true ) ) {
+		throw new \InvalidArgumentException( 'Invalid Payway sandbox configuration.' );
+	}
+	return 'https://' . $host . '/api/v2/';
 }
 
 const PAYWAY_LOOKUP_ERROR_CODES = array( 'timeout', 'connection', 'not_found', 'ambiguous',
