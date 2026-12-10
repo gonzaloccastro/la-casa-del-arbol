@@ -1236,3 +1236,183 @@ body .lcda-filter-chips > * {
 		scroll-margin-inline: 4px;
 	}
 }
+
+
+/* =========================================
+   LA CASA DEL ÁRBOL | CookieYes
+   ========================================= */
+
+:root {
+    --lcda-cookie-bg: #FAF9F6;
+    --lcda-cookie-text: #191919;
+    --lcda-cookie-accent: #C92317;
+    --lcda-cookie-secondary: #E5E1D7;
+}
+
+/* Contenedor principal */
+
+.cky-consent-container {
+    border-radius: 0 !important;
+    box-shadow: none !important;
+}
+
+.cky-consent-bar {
+    background-color: var(--lcda-cookie-bg) !important;
+    border: 1px solid var(--lcda-cookie-text) !important;
+    border-radius: 0 !important;
+    box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.08) !important;
+    font-family: inherit !important;
+}
+
+/* Título */
+
+.cky-consent-bar .cky-title {
+    color: var(--lcda-cookie-text) !important;
+    font-family: inherit !important;
+    font-size: 20px !important;
+    font-weight: 700 !important;
+    line-height: 1.3 !important;
+    letter-spacing: -0.4px !important;
+    margin-bottom: 12px !important;
+}
+
+/* Descripción */
+
+.cky-consent-bar .cky-notice-des,
+.cky-consent-bar .cky-notice-des p {
+    color: var(--lcda-cookie-text) !important;
+    font-family: inherit !important;
+    font-size: 14px !important;
+    line-height: 1.7 !important;
+    font-weight: 400 !important;
+}
+
+/* Contenedor de botones */
+
+.cky-notice-btn-wrapper {
+    gap: 8px !important;
+    margin-top: 20px !important;
+}
+
+/* Estilo general de botones */
+
+.cky-notice-btn-wrapper .cky-btn {
+    border-radius: 0 !important;
+    border-width: 1px !important;
+    font-family: inherit !important;
+    font-size: 12px !important;
+    font-weight: 700 !important;
+    letter-spacing: 0.3px !important;
+    text-transform: uppercase !important;
+    min-height: 44px !important;
+    padding: 10px 12px !important;
+    box-shadow: none !important;
+    transition: background-color 0.2s ease,
+                color 0.2s ease !important;
+}
+
+/* Personalizar */
+
+.cky-btn-customize {
+    color: var(--lcda-cookie-text) !important;
+    background-color: transparent !important;
+    border-color: var(--lcda-cookie-text) !important;
+}
+
+.cky-btn-customize:hover {
+    background-color: var(--lcda-cookie-text) !important;
+    color: #FFFFFF !important;
+}
+
+/* Aceptar y rechazar:
+   misma jerarquía visual */
+
+.cky-btn-accept,
+.cky-btn-reject {
+    color: #FFFFFF !important;
+    background-color: var(--lcda-cookie-accent) !important;
+    border-color: var(--lcda-cookie-accent) !important;
+}
+
+.cky-btn-accept:hover,
+.cky-btn-reject:hover {
+    background-color: var(--lcda-cookie-text) !important;
+    border-color: var(--lcda-cookie-text) !important;
+    color: #FFFFFF !important;
+}
+
+/* Accesibilidad mediante teclado */
+
+.cky-btn:focus-visible {
+    outline: 2px solid var(--lcda-cookie-text) !important;
+    outline-offset: 3px !important;
+}
+
+/* Marca CookieYes */
+
+.cky-consent-bar [data-cky-tag="powered-by"] {
+    color: #666666 !important;
+}
+
+/* Ventana de preferencias */
+
+.cky-preference-center {
+    background-color: var(--lcda-cookie-bg) !important;
+    border-radius: 0 !important;
+    font-family: inherit !important;
+}
+
+.cky-preference-center .cky-btn {
+    border-radius: 0 !important;
+    font-family: inherit !important;
+    font-weight: 700 !important;
+}
+
+.cky-preference-center .cky-btn-preferences {
+    color: var(--lcda-cookie-text) !important;
+    background-color: transparent !important;
+    border-color: var(--lcda-cookie-text) !important;
+}
+
+.cky-preference-title,
+.cky-accordion-header .cky-accordion-btn {
+    color: var(--lcda-cookie-text) !important;
+    font-weight: 700 !important;
+}
+
+/* Botón para revisar el consentimiento */
+
+.cky-btn-revisit-wrapper {
+    background-color: var(--lcda-cookie-text) !important;
+}
+
+/* Responsive */
+
+@media (max-width: 576px) {
+
+    .cky-consent-bar .cky-title {
+        font-size: 18px !important;
+    }
+
+    .cky-consent-bar .cky-notice-des,
+    .cky-consent-bar .cky-notice-des p {
+        font-size: 13px !important;
+        line-height: 1.6 !important;
+    }
+
+    .cky-notice-btn-wrapper {
+        display: flex !important;
+        flex-wrap: wrap !important;
+        gap: 8px !important;
+    }
+
+    .cky-notice-btn-wrapper .cky-btn {
+        flex: 1 1 calc(50% - 4px) !important;
+        margin: 0 !important;
+        font-size: 11px !important;
+    }
+
+    .cky-notice-btn-wrapper .cky-btn-customize {
+        flex: 1 1 100% !important;
+    }
+}
